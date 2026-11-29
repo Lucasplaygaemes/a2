@@ -377,6 +377,11 @@ void plugin_engine_init(EditorState *state) {
                     g_current_initializing_plugin_idx = g_num_plugins;
                     bool success = init_fn(&g_plugin_api);
                     g_current_initializing_plugin_idx = -1;
+                    
+
+
+
+
                     if (!success) {
                         char err_msg[128] = "a2_plugin_init returned false";
                         A2_LOG(LOG_WARN, TAG_CORE, "Plugin %s %s", entry->d_name, err_msg);
