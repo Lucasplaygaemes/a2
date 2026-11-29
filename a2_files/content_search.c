@@ -91,6 +91,10 @@ void display_content_search(EditorState *state, const char* prefilled_term) {
         int win_h = 3; int win_w = cols / 2;
         int win_y = (rows - win_h) / 2; int win_x = (cols - win_w) / 2;
         WINDOW *input_win = newwin(win_h, win_w, win_y, win_x);
+        if (!input_win) {
+            editor_set_status_msg(state, "Cannot display search prompt on this terminal size.");
+            return;
+        }
         keypad(input_win, TRUE);
         wbkgd(input_win, COLOR_PAIR(9));
         box(input_win, 0, 0);
