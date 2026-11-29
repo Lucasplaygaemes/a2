@@ -28,16 +28,102 @@
 // Forward declaration to resolve implicit declaration warning
 void get_word_at_cursor(EditorState *state, char *buffer, size_t buffer_size);
 
-// Function to convert byte column to character column, considering UTF-8
+// LSP positions use UTF-16 code units unless another encoding was negotiated.
 int get_character_col_from_byte(const char *line, int byte_col) {
     if (!line) return 0;
-    int char_col = 0;
-    for (int i = 0; i < byte_col && line[i] != '\0'; i++) {
-        if ((line[i] & 0xC0) != 0x80) {
-            char_col++;
-        }
+    int units = 0;
+    size_t len = strlen(line);
+    if (byte_col < 0) byte_col = 0;
+    if ((size_t)byte_col > len) byte_col = (int)len;
+    for (int i = 0; i < byte_col;) {
+        unsigned char c = (unsigned char)line[i];
+        int n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 :
+                (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        if (i + n > byte_col || i + n > (int)len) break;
+        unsigned int cp = c & (n == 1 ? 0x7f : n == 2 ? 0x1f : n == 3 ? 0x0f : 0x07);
+        for (int j = 1; j < n; j++) cp = (cp << 6) | ((unsigned char)line[i + j] & 0x3f);
+        units += cp > 0xffff ? 2 : 1;
+        i += n;
     }
-    return char_col;
+    return units;
+}
+
+static int get_byte_col_from_lsp(const char *line, int character) {
+    if (!line || character <= 0) return 0;
+    int units = 0;
+    for (int i = 0; line[i];) {
+        unsigned char c = (unsigned char)line[i];
+        int n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 :
+                (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        unsigned int cp = c & (n == 1 ? 0x7f : n == 2 ? 0x1f : n == 3 ? 0x0f : 0x07);
+        int valid = 1;
+        for (int j = 1; j < n; j++) {
+            if (!line[i + j] || ((unsigned char)line[i + j] & 0xc0) != 0x80) { valid = 0; break; }
+            cp = (cp << 6) | ((unsigned char)line[i + j] & 0x3f);
+        }
+        if (!valid) n = 1;
+        int width = valid && cp > 0xffff ? 2 : 1;
+        if (units + width > character) return i;
+        units += width;
+        i += n;
+        if (units == character) return i;
+    }
+    return (int)strlen(line);
+}
+
+typedef struct LspReceiveBuffer {
+    EditorState *owner;
+    char *data;
+    size_t length, capacity;
+    struct LspReceiveBuffer *next;
+} LspReceiveBuffer;
+static LspReceiveBuffer *lsp_receive_buffers;
+
+static void lsp_forget_receive_buffer(EditorState *state) {
+    LspReceiveBuffer **link = &lsp_receive_buffers;
+    while (*link) {
+        if ((*link)->owner == state) {
+            LspReceiveBuffer *old = *link;
+            *link = old->next;
+            free(old->data);
+            free(old);
+            return;
+        }
+        link = &(*link)->next;
+    }
+}
+
+static LspReceiveBuffer *lsp_get_receive_buffer(EditorState *state) {
+    if (!state) return NULL;
+    for (LspReceiveBuffer *rx = lsp_receive_buffers; rx; rx = rx->next) {
+        if (rx->owner == state) return rx;
+    }
+
+    LspReceiveBuffer *rx = calloc(1, sizeof(*rx));
+    if (!rx) return NULL;
+    rx->owner = state;
+    rx->next = lsp_receive_buffers;
+    lsp_receive_buffers = rx;
+    return rx;
+}
+
+static char *lsp_path_from_uri(const char *uri) {
+    if (!uri) return NULL;
+    const char *src = strncmp(uri, "file://", 7) == 0 ? uri + 7 : uri;
+    size_t len = strlen(src);
+    char *path = malloc(len + 1);
+    if (!path) return NULL;
+    size_t out = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] == '%' && i + 2 < len && isxdigit((unsigned char)src[i + 1]) &&
+            isxdigit((unsigned char)src[i + 2])) {
+            char hex[3] = { src[i + 1], src[i + 2], '\0' };
+            path[out++] = (char)strtol(hex, NULL, 16);
+            i += 2;
+        } else path[out++] = src[i];
+    }
+    path[out] = '\0';
+    return path;
 }
 
 #ifndef max
@@ -394,7 +480,9 @@ void lsp_did_save(EditorState *state) {
 
 
 void lsp_shutdown(EditorState *state) {
-    if (!state || !state->lsp.client) return;
+    if (!state) return;
+    lsp_forget_receive_buffer(state);
+    if (!state->lsp.client) return;
 
     /* Free any cached code actions before tearing down the connection */
     lsp_free_code_actions(state);
@@ -617,7 +705,9 @@ LspDiagnostic* get_diagnostic_under_cursor(EditorState *state) {
     }
 
     // Converts the cursor column from bytes to characters before comparing
-    int cursor_char_col = get_character_col_from_byte(state->buffer.lines[state->cursor.line], state->cursor.col);
+    int cursor_char_col = get_character_col_from_byte(
+        state->buffer.lines[state->cursor.line],
+        state->cursor.col);
 
     for (int i = 0; i < state->lsp.document->diagnostics_count; i++) {
         LspDiagnostic *diag = &state->lsp.document->diagnostics[i];
@@ -677,7 +767,11 @@ void process_lsp_definition(EditorState *state) {
 
     json_t *position = json_object();
     json_object_set_new(position, "line", json_integer(state->cursor.line));
-    json_object_set_new(position, "character", json_integer(state->cursor.col));
+    int cursor_character = 0;
+    if (state->cursor.line >= 0 && state->cursor.line < state->buffer.num_lines)
+        cursor_character = get_character_col_from_byte(
+            state->buffer.lines[state->cursor.line], state->cursor.col);
+    json_object_set_new(position, "character", json_integer(cursor_character));
     json_object_set_new(params, "position", position);
     
     msg->params = params;
@@ -911,7 +1005,7 @@ void lsp_initialize(EditorState *state) {
         
         editor_set_status_msg(state, "LSP initialized for %s", state->lsp.client->languageId);
         state->lsp.enabled = true;
-        state->lsp.client->initialized = true;
+        state->lsp.client->initialized = false;
     } else {
         editor_set_status_msg(state, "Error starting LSP: %s", strerror(errno));
         
@@ -1079,7 +1173,11 @@ void lsp_parse_completion(EditorState *state, const char *json_response) {
         }
         
         state->input.completion_win = newwin(win_height, win_width, start_y, start_x);
-        keypad(state->input.completion_win, TRUE);
+        if (state->input.completion_win) {
+            keypad(state->input.completion_win, TRUE);
+        } else {
+            A2_LOG(LOG_WARN, TAG_LSP, "Could not create LSP completion popup");
+        }
     }
     
     lsp_free_message(msg);
@@ -1200,7 +1298,7 @@ void lsp_send_initialize(EditorState *state) {
     if (!a2_write_all(state->lsp.client->stdin_fd, header, strlen(header))) {
         A2_LOG(LOG_ERROR, TAG_LSP, "Failed to send LSP initialize header: %s", strerror(errno));
     } else if (!a2_write_all(state->lsp.client->stdin_fd, json_str, content_length)) {
-        A2_LOG(LOG_ERROR, TAG_LSP, "Failed to send LSP initialize body: %s", strerror(errno));
+        A2_LOG(LOG_ERROR, TAG_LSP, "Failed to send LSP message body: %s", strerror(errno));
     }
 
     if (project_root) {
@@ -1310,7 +1408,7 @@ bool lsp_is_ready(EditorState *state) {
 }
 
 void lsp_process_messages(EditorState *state) {
-    if (!lsp_is_available(state)) return;
+    if (!state || !state->lsp.client || state->lsp.client->stdout_fd < 0) return;
     
     fd_set readfds;
     struct timeval tv = {0, 10000}; // 10ms timeout
@@ -1346,51 +1444,59 @@ void lsp_process_messages(EditorState *state) {
 }
 
 void lsp_process_received_data(EditorState *state, const char *buffer, size_t buffer_len) {
-    static char *message_buffer = NULL;
-    static size_t message_pos = 0;
-    static size_t buffer_capacity = 0;
+    if (!state || (!buffer && buffer_len > 0)) return;
+    LspReceiveBuffer *rx = lsp_get_receive_buffer(state);
+    if (!rx) {
+        lsp_log("Failed to allocate LSP receive state\n");
+        return;
+    }
 
-    // Ensure the buffer has capacity for the new data
-    if (message_pos + buffer_len + 1 > buffer_capacity) {
-        size_t new_capacity = buffer_capacity == 0 ? 32768 : buffer_capacity;
-        while (new_capacity < message_pos + buffer_len + 1) {
+    if (buffer_len > SIZE_MAX - rx->length - 1) {
+        lsp_log("LSP receive buffer size overflow\n");
+        return;
+    }
+    size_t required_capacity = rx->length + buffer_len + 1;
+    if (required_capacity > rx->capacity) {
+        size_t new_capacity = rx->capacity == 0 ? 32768 : rx->capacity;
+        while (new_capacity < required_capacity) {
+            if (new_capacity > SIZE_MAX / 2) {
+                new_capacity = required_capacity;
+                break;
+            }
             new_capacity *= 2;
         }
-        char *new_buffer = realloc(message_buffer, new_capacity);
+        char *new_buffer = realloc(rx->data, new_capacity);
         if (!new_buffer) {
             lsp_log("Failed to reallocate LSP message buffer\n");
-            free(message_buffer);
-            message_buffer = NULL;
-            message_pos = 0;
-            buffer_capacity = 0;
             return;
         }
-        message_buffer = new_buffer;
-        buffer_capacity = new_capacity;
+        rx->data = new_buffer;
+        rx->capacity = new_capacity;
     }
-    
-    // Add new data to the buffer
-    memcpy(message_buffer + message_pos, buffer, buffer_len);
-    message_pos += buffer_len;
-    message_buffer[message_pos] = '\0';
-    
+
+    if (buffer_len > 0) memcpy(rx->data + rx->length, buffer, buffer_len);
+    rx->length += buffer_len;
+    rx->data[rx->length] = '\0';
+
     // Process complete messages
-    char *ptr = message_buffer;
-    while (ptr < message_buffer + message_pos) {
+    char *ptr = rx->data;
+    while (ptr < rx->data + rx->length) {
         char *content_length_start = strstr(ptr, "Content-Length:");
         if (!content_length_start) break;
         
         char *header_end = strstr(content_length_start, "\r\n\r\n");
         if (!header_end) break;
         
-        long content_length = strtol(content_length_start + 15, NULL, 10);
-        if (content_length <= 0) {
+        char *length_end = NULL;
+        errno = 0;
+        long content_length = strtol(content_length_start + 15, &length_end, 10);
+        if (errno || length_end == content_length_start + 15 || content_length <= 0) {
              ptr = header_end + 4;
              continue;
         }
         char *json_start = header_end + 4;
         
-        if ((size_t)(message_buffer + message_pos - json_start) < (size_t)content_length) break;
+        if ((size_t)(rx->data + rx->length - json_start) < (size_t)content_length) break;
         
         // Allocate memory for the JSON message
         char *json_message = malloc(content_length + 1);
@@ -1408,9 +1514,16 @@ void lsp_process_received_data(EditorState *state, const char *buffer, size_t bu
         if (msg) {
             if (msg->method && strstr(msg->method, "textDocument/publishDiagnostics")) {
                 lsp_parse_diagnostics(state, json_message);
-            } else if (msg->id && strcmp(msg->id, "1") == 0 && msg->result) {
-                lsp_log("Initialize response received\n");
-                lsp_did_open(state);
+            } else if (msg->id && strcmp(msg->id, "1") == 0) {
+                if (msg->result && !msg->error &&
+                    !state->lsp.client->initialized) {
+                    state->lsp.client->initialized = true;
+                    lsp_send_message(state,
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
+                    lsp_did_open(state);
+                } else if (msg->error) {
+                    lsp_log("LSP initialize request failed\n");
+                }
             } else if (msg->id && strcmp(msg->id, "3") == 0 && msg->result) { // Resposta do autocompletar
                 lsp_log("Completion response received\n");
                 lsp_parse_completion(state, json_message);
@@ -1451,10 +1564,12 @@ void lsp_process_received_data(EditorState *state, const char *buffer, size_t bu
         ptr = json_start + content_length;
     }
     
-    if (ptr > message_buffer) {
-        size_t remaining = message_pos - (ptr - message_buffer);
-        memmove(message_buffer, ptr, remaining);
-        message_pos = remaining;
+    if (ptr > rx->data) {
+        size_t consumed = (size_t)(ptr - rx->data);
+        size_t remaining = rx->length - consumed;
+        memmove(rx->data, ptr, remaining);
+        rx->length = remaining;
+        rx->data[rx->length] = '\0';
     }
 }
 
@@ -1558,7 +1673,7 @@ void lsp_send_completion_request(EditorState *state) {
 }
 
 void lsp_check_and_process_messages(EditorState *state) {
-    if (!lsp_is_available(state)) return;
+    if (!state || !state->lsp.client || state->lsp.client->stdout_fd < 0) return;
 
     fd_set readfds;
     FD_ZERO(&readfds);
@@ -1582,41 +1697,66 @@ void lsp_check_and_process_messages(EditorState *state) {
 
 
 void lsp_handle_definition_response(EditorState *state, json_t *result) {
+    if (!state) return;
     if (!json_is_array(result) || json_array_size(result) == 0) {
         editor_set_status_msg(state, "Definition not found.");
         return;
     }
 
     json_t *location = json_array_get(result, 0);
-    const char *uri = json_string_value(json_object_get(location, "uri"));
-    json_t *range = json_object_get(location, "range");
-    json_t *start = json_object_get(range, "start");
-    int line = json_integer_value(json_object_get(start, "line"));
-    int character = json_integer_value(json_object_get(start, "character"));
-
-    char path[PATH_MAX];
-    if (strncmp(uri, "file://", 7) == 0) {
-        strcpy(path, uri + 7);
-    } else {
-        strcpy(path, uri);
+    if (!json_is_object(location)) {
+        editor_set_status_msg(state, "Definition response is malformed.");
+        return;
     }
+    json_t *uri_json = json_object_get(location, "uri");
+    if (!json_is_string(uri_json)) uri_json = json_object_get(location, "targetUri");
+    json_t *range = json_object_get(location, "range");
+    if (!json_is_object(range)) range = json_object_get(location, "targetSelectionRange");
+    json_t *start = json_is_object(range) ? json_object_get(range, "start") : NULL;
+    json_t *line_json = json_is_object(start) ? json_object_get(start, "line") : NULL;
+    json_t *character_json = json_is_object(start) ? json_object_get(start, "character") : NULL;
+    if (!json_is_string(uri_json) || !json_is_integer(line_json) ||
+        !json_is_integer(character_json) || json_integer_value(line_json) < 0 ||
+        json_integer_value(line_json) > INT_MAX ||
+        json_integer_value(character_json) < 0 ||
+        json_integer_value(character_json) > INT_MAX) {
+        editor_set_status_msg(state, "Definition response is malformed.");
+        return;
+    }
+    char *path = lsp_path_from_uri(json_string_value(uri_json));
+    if (!path) {
+        editor_set_status_msg(state, "Could not resolve definition path.");
+        return;
+    }
+    if (strlen(path) >= sizeof(state->buffer.filename)) {
+        free(path);
+        editor_set_status_msg(state, "Definition path is too long.");
+        return;
+    }
+    int line = (int)json_integer_value(line_json);
+    int character = (int)json_integer_value(character_json);
 
     // Checa se o arquivo já está aberto em alguma janela
     for (int i = 0; i < ACTIVE_WS->num_windows; i++) {
         EditorWindow *jw = ACTIVE_WS->windows[i];
         if (jw->type == WINDOW_TYPE_EDITOR && strcmp(jw->state->buffer.filename, path) == 0) {
             ACTIVE_WS->active_window_idx = i;
-            jw->state->cursor.line = line;
-            jw->state->cursor.col = character;
+            EditorState *target = jw->state;
+            target->cursor.line = line < target->buffer.num_lines ? line : target->buffer.num_lines - 1;
+            target->cursor.col = target->cursor.line >= 0
+                ? get_byte_col_from_lsp(target->buffer.lines[target->cursor.line], character) : 0;
             editor_set_status_msg(jw->state, "Jumped to definition.");
+            free(path);
             return;
         }
     }
 
     // Se não, abre no editor atual
     load_file(state, path);
-    state->cursor.line = line;
-    state->cursor.col = character;
+    free(path);
+    state->cursor.line = line < state->buffer.num_lines ? line : state->buffer.num_lines - 1;
+    state->cursor.col = state->cursor.line >= 0
+        ? get_byte_col_from_lsp(state->buffer.lines[state->cursor.line], character) : 0;
     editor_set_status_msg(state, "Jumped to definition.");
 }
 
@@ -1695,9 +1835,13 @@ void lsp_request_code_actions(EditorState *state) {
 
     /* range = current cursor position (point, not a selection) */
     json_object_set_new(rangeStart, "line",      json_integer(state->cursor.line));
-    json_object_set_new(rangeStart, "character", json_integer(state->cursor.col));
+    int cursor_character = 0;
+    if (state->cursor.line >= 0 && state->cursor.line < state->buffer.num_lines)
+        cursor_character = get_character_col_from_byte(
+            state->buffer.lines[state->cursor.line], state->cursor.col);
+    json_object_set_new(rangeStart, "character", json_integer(cursor_character));
     json_object_set_new(rangeEnd,   "line",      json_integer(state->cursor.line));
-    json_object_set_new(rangeEnd,   "character", json_integer(state->cursor.col));
+    json_object_set_new(rangeEnd,   "character", json_integer(cursor_character));
     json_object_set_new(range, "start", rangeStart);
     json_object_set_new(range, "end",   rangeEnd);
     json_object_set_new(params, "range", range);
@@ -1719,7 +1863,7 @@ void lsp_request_code_actions(EditorState *state) {
         json_object_set_new(d, "range",    dr);
         json_object_set_new(d, "message",  json_string(diag->message ? diag->message : ""));
         json_object_set_new(d, "severity", json_integer(diag->severity));
-        json_array_append_new(diag_array, d);
+                             json_array_append_new(diag_array, d);
     }
 
     json_object_set_new(context, "diagnostics", diag_array);
@@ -1728,7 +1872,7 @@ void lsp_request_code_actions(EditorState *state) {
 
     msg->params = params;
 
-    char *json_str = lsp_serialize_message(msg);
+       char *json_str = lsp_serialize_message(msg);
     lsp_send_message(state, json_str);
     free(json_str);
     lsp_free_message(msg);
@@ -1782,11 +1926,13 @@ void lsp_handle_code_action_response(EditorState *state, json_t *result) {
 }
 
 void lsp_apply_code_action(EditorState *state, int index) {
+    if (!state) return;
     if (index < 0 || index >= state->lsp.code_actions_count) return;
     LspCodeAction *action = &state->lsp.code_actions[index];
 
     if (!action->edit) {
-        editor_set_status_msg(state, "Action '%s': no text edit to apply.", action->title);
+        editor_set_status_msg(state, "Action '%s': no text edit to apply.",
+                              action->title ? action->title : "(untitled)");
         state->lsp.code_action_popup_visible = false;
         return;
     }
@@ -1823,80 +1969,123 @@ void lsp_apply_code_action(EditorState *state, int index) {
 
     if (!edits || !json_is_array(edits)) {
         editor_set_status_msg(state,
-            "No edits for current file in action '%s'.", action->title);
+            "No edits for current file in action '%s'.",
+            action->title ? action->title : "(untitled)");
         state->lsp.code_action_popup_visible = false;
         return;
     }
 
-    /* Apply TextEdits in REVERSE order so earlier edits don't shift
-     * the line numbers of later ones. */
+    bool changed = false;
     size_t num_edits = json_array_size(edits);
     for (int ei = (int)num_edits - 1; ei >= 0; ei--) {
-        json_t *edit    = json_array_get(edits, ei);
-        json_t *range_j = json_object_get(edit, "range");
-        json_t *newText = json_object_get(edit, "newText");
-        if (!range_j || !json_is_string(newText)) continue;
+        json_t *edit = json_array_get(edits, (size_t)ei);
+        json_t *range = json_is_object(edit) ? json_object_get(edit, "range") : NULL;
+        json_t *new_text = json_is_object(edit) ? json_object_get(edit, "newText") : NULL;
+        json_t *start = json_is_object(range) ? json_object_get(range, "start") : NULL;
+        json_t *end = json_is_object(range) ? json_object_get(range, "end") : NULL;
+        json_t *start_line = json_is_object(start) ? json_object_get(start, "line") : NULL;
+        json_t *start_char = json_is_object(start) ? json_object_get(start, "character") : NULL;
+        json_t *end_line = json_is_object(end) ? json_object_get(end, "line") : NULL;
+        json_t *end_char = json_is_object(end) ? json_object_get(end, "character") : NULL;
+        if (!json_is_integer(start_line) || !json_is_integer(start_char) ||
+            !json_is_integer(end_line) || !json_is_integer(end_char) ||
+            !json_is_string(new_text)) continue;
 
-        json_t *s_j = json_object_get(range_j, "start");
-        json_t *e_j = json_object_get(range_j, "end");
-        int sl = (int)json_integer_value(json_object_get(s_j, "line"));
-        int sc = (int)json_integer_value(json_object_get(s_j, "character"));
-        int el = (int)json_integer_value(json_object_get(e_j, "line"));
-        int ec = (int)json_integer_value(json_object_get(e_j, "character"));
-        const char *nt = json_string_value(newText);
+        json_int_t sl_value = json_integer_value(start_line);
+        json_int_t sc_value = json_integer_value(start_char);
+        json_int_t el_value = json_integer_value(end_line);
+        json_int_t ec_value = json_integer_value(end_char);
+        if (sl_value < 0 || sl_value >= state->buffer.num_lines ||
+            el_value < sl_value || el_value >= state->buffer.num_lines ||
+            sc_value < 0 || sc_value > INT_MAX ||
+            ec_value < 0 || ec_value > INT_MAX) continue;
 
-        if (sl < 0 || sl >= state->buffer.num_lines) continue;
-        if (el < 0 || el >= state->buffer.num_lines) continue;
+        int sl = (int)sl_value;
+        int el = (int)el_value;
+        char *start_text = state->buffer.lines[sl];
+        char *end_text = state->buffer.lines[el];
+        if (!start_text || !end_text) continue;
 
-        if (sl == el) {
-            /* Single-line edit: replace [sc, ec) with nt */
-            char *line = state->buffer.lines[sl];
-            if (!line) continue;
-            int ll = (int)strlen(line);
-            if (sc > ll) sc = ll;
-            if (ec > ll) ec = ll;
-            size_t new_len = (size_t)sc + strlen(nt) + (size_t)(ll - ec) + 1;
-            char *new_line = malloc(new_len);
-            if (!new_line) continue;
-            memcpy(new_line, line, (size_t)sc);
-            strcpy(new_line + sc, nt);
-            strcat(new_line, line + ec);
-            free(state->buffer.lines[sl]);
-            state->buffer.lines[sl] = new_line;
-        } else {
-            /* Multi-line edit: merge prefix + nt + suffix, remove intermediate lines */
-            char *sl_str = state->buffer.lines[sl];
-            char *el_str = state->buffer.lines[el];
-            if (!sl_str || !el_str) continue;
-            int sl_len = (int)strlen(sl_str);
-            int el_len = (int)strlen(el_str);
-            if (sc > sl_len) sc = sl_len;
-            if (ec > el_len) ec = el_len;
-            size_t new_len = (size_t)sc + strlen(nt) + (size_t)(el_len - ec) + 1;
-            char *merged = malloc(new_len);
-            if (!merged) continue;
-            memcpy(merged, sl_str, (size_t)sc);
-            strcpy(merged + sc, nt);
-            strcat(merged, el_str + ec);
-            free(state->buffer.lines[sl]);
-            state->buffer.lines[sl] = merged;
-            /* Remove the lines from sl+1 to el (inclusive) */
-            int to_remove = el - sl;
-            for (int li = sl + 1; li <= el; li++) free(state->buffer.lines[li]);
-            int remaining = state->buffer.num_lines - el - 1;
-            memmove(&state->buffer.lines[sl + 1],
-                    &state->buffer.lines[el + 1],
-                    sizeof(char *) * (size_t)remaining);
-            state->buffer.num_lines -= to_remove;
+        int sc = get_byte_col_from_lsp(start_text, (int)sc_value);
+        int ec = get_byte_col_from_lsp(end_text, (int)ec_value);
+        if (sl == el && ec < sc) continue;
+
+        const char *text = json_string_value(new_text);
+        size_t text_len = strlen(text);
+        size_t replacement_count = 1;
+        for (size_t i = 0; i < text_len; i++)
+            if (text[i] == '\n') replacement_count++;
+
+        int removed_count = el - sl + 1;
+        if (replacement_count > (size_t)(MAX_LINES - (state->buffer.num_lines - removed_count))) {
+            editor_set_status_msg(state, "Code action exceeds the maximum number of lines.");
+            continue;
         }
+
+        char **replacement = calloc(replacement_count, sizeof(*replacement));
+        if (!replacement) {
+            editor_set_status_msg(state, "Could not allocate memory for code action.");
+            continue;
+        }
+
+        const char *segment = text;
+        const char *newline = NULL;
+        bool allocation_failed = false;
+        for (size_t ri = 0; ri < replacement_count; ri++) {
+            newline = strchr(segment, '\n');
+            const char *segment_end = newline ? newline : text + text_len;
+            if (segment_end > segment && segment_end[-1] == '\r') segment_end--;
+            size_t segment_len = (size_t)(segment_end - segment);
+            size_t prefix_len = ri == 0 ? (size_t)sc : 0;
+            size_t suffix_len = ri + 1 == replacement_count
+                ? strlen(end_text + ec) : 0;
+            if (prefix_len > SIZE_MAX - segment_len ||
+                prefix_len + segment_len > SIZE_MAX - suffix_len - 1) {
+                allocation_failed = true;
+                break;
+            }
+            size_t line_len = prefix_len + segment_len + suffix_len;
+            replacement[ri] = malloc(line_len + 1);
+            if (!replacement[ri]) {
+                allocation_failed = true;
+                break;
+            }
+            memcpy(replacement[ri], start_text, prefix_len);
+            memcpy(replacement[ri] + prefix_len, segment, segment_len);
+            if (suffix_len)
+                memcpy(replacement[ri] + prefix_len + segment_len, end_text + ec, suffix_len);
+            replacement[ri][line_len] = '\0';
+            segment = newline ? newline + 1 : text + text_len;
+        }
+        if (allocation_failed) {
+            for (size_t ri = 0; ri < replacement_count; ri++) free(replacement[ri]);
+            free(replacement);
+            editor_set_status_msg(state, "Could not allocate memory for code action.");
+            continue;
+        }
+
+        int tail_start = el + 1;
+        int tail_count = state->buffer.num_lines - tail_start;
+        for (int li = sl; li <= el; li++) free(state->buffer.lines[li]);
+        memmove(&state->buffer.lines[sl + replacement_count],
+                &state->buffer.lines[tail_start],
+                (size_t)tail_count * sizeof(state->buffer.lines[0]));
+        for (size_t ri = 0; ri < replacement_count; ri++)
+            state->buffer.lines[sl + ri] = replacement[ri];
+        state->buffer.num_lines = state->buffer.num_lines - removed_count + (int)replacement_count;
+        free(replacement);
+        changed = true;
     }
 
+    state->lsp.code_action_popup_visible = false;
+    if (!changed) {
+        editor_set_status_msg(state, "No applicable edits in action '%s'.",
+                              action->title ? action->title : "(untitled)");
+        return;
+    }
     state->buffer.modified = true;
     state->buffer.is_dirty = true;
-    state->lsp.code_action_popup_visible = false;
-
-    /* Notify the LSP server of the changes */
     lsp_did_change(state);
-
-    editor_set_status_msg(state, "Applied: %s", action->title);
+    editor_set_status_msg(state, "Applied: %s",
+                          action->title ? action->title : "(untitled)");
 }
