@@ -1416,6 +1416,10 @@ void prompt_and_create_gdb_workspace() {
     int win_y = (screen_rows - win_h) / 2;
     int win_x = (screen_cols - win_w) / 2;
     WINDOW *input_win = newwin(win_h, win_w, win_y, win_x);
+    if (!input_win) {
+        A2_LOG(LOG_WARN, TAG_UI, "Could not create GDB path prompt");
+        return;
+    }
     keypad(input_win, TRUE);
     wbkgd(input_win, COLOR_PAIR(9));
     box(input_win, 0, 0);
