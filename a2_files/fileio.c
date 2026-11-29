@@ -531,6 +531,10 @@ void save_file(EditorState *state) {
             int win_y = (rows - win_h) / 2; int win_x = (cols - win_w) / 2;
             
             WINDOW *dialog_win = newwin(win_h, win_w, win_y, win_x);
+            if (!dialog_win) {
+                editor_set_status_msg(state, "Cannot display save conflict dialog; save cancelled.");
+                return;
+            }
             keypad(dialog_win, TRUE);
             wbkgd(dialog_win, COLOR_PAIR(9));
             box(dialog_win, 0, 0);
@@ -588,30 +592,60 @@ void save_file(EditorState *state) {
     FILE *file = fopen(temp_filename, "w");
     if (file) {
         struct stat original_stat;
-        bool have_original_mode = stat(state->buffer.filename, &original_stat) == 0;
+        bool have_original_stat = stat(state->buffer.filename, &original_stat) == 0;
+        if (!have_original_stat && errno != ENOENT) {
+            int stat_error = errno;
+            fclose(file);
+            remove(temp_filename);
+            editor_set_status_msg(state, "Error checking file permissions: %s", strerror(stat_error));
+            return;
+        }
 
         errno = 0;
         bool write_ok = true;
+        int write_error = 0;
         for (int i = 0; i < state->buffer.num_lines; i++) {
             if (state->buffer.lines[i] && fprintf(file, "%s\n", state->buffer.lines[i]) < 0) {
                 write_ok = false;
+                write_error = errno ? errno : EIO;
                 break;
             }
         }
 
-        // Preserve the original mode after writing, which can clear set-ID bits.
-        if (write_ok && have_original_mode &&
+        // Preserve ownership before mode because chown may clear set-ID bits.
+        if (write_ok && have_original_stat) {
+            struct stat temp_stat;
+            if (fstat(fileno(file), &temp_stat) != 0) {
+                write_ok = false;
+                write_error = errno;
+            } else if ((temp_stat.st_uid != original_stat.st_uid ||
+                        temp_stat.st_gid != original_stat.st_gid) &&
+                       fchown(fileno(file), original_stat.st_uid, original_stat.st_gid) != 0) {
+                write_ok = false;
+                write_error = errno;
+            }
+        }
+        if (write_ok && have_original_stat &&
             fchmod(fileno(file), original_stat.st_mode & 07777) != 0) {
             write_ok = false;
+            write_error = errno;
         }
         
         // Do not replace the original unless every write and sync succeeds.
-        if (fflush(file) != 0 || fsync(fileno(file)) != 0) write_ok = false;
-        if (fclose(file) != 0) write_ok = false;
+        if (fflush(file) != 0) {
+            write_ok = false;
+            if (!write_error) write_error = errno ? errno : EIO;
+        } else if (fsync(fileno(file)) != 0) {
+            write_ok = false;
+            if (!write_error) write_error = errno ? errno : EIO;
+        }
+        if (fclose(file) != 0) {
+            write_ok = false;
+            if (!write_error) write_error = errno ? errno : EIO;
+        }
         if (!write_ok) {
-            int saved_errno = errno ? errno : EIO;
             remove(temp_filename);
-            editor_set_status_msg(state, "Error writing file: %s", strerror(saved_errno));
+            editor_set_status_msg(state, "Error writing file: %s", strerror(write_error ? write_error : EIO));
             return;
         }
         
@@ -961,7 +995,6 @@ int load_last_line(const char *filename) {
 // ===================================================================
 
 FileRecoveryChoice display_recovery_prompt(WINDOW *parent_win, EditorState *state) {
-    (void)state;
     int rows, cols;
     getmaxyx(parent_win, rows, cols);
     
@@ -972,6 +1005,10 @@ FileRecoveryChoice display_recovery_prompt(WINDOW *parent_win, EditorState *stat
     int start_x = (cols - win_width) / 2;
     
     WINDOW *dialog_win = newwin(win_height, win_width, start_y, start_x);
+    if (!dialog_win) {
+        editor_set_status_msg(state, "Cannot display recovery prompt; file opening cancelled.");
+        return RECOVER_ABORT;
+    }
     keypad(dialog_win, TRUE);
     wbkgd(dialog_win, COLOR_PAIR(9));
     box(dialog_win, 0, 0);
