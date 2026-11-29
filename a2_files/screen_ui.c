@@ -7,6 +7,7 @@
 #include "cache.h"
 #include "spell.h"
 #include "fileio.h"
+#include "logger.h"
 #include <ctype.h>
 #include <unistd.h>
 #include <wctype.h>
@@ -25,6 +26,10 @@ bool ui_confirm(const char *prompt) {
     int win_x = (cols - win_w) / 2;
     
     WINDOW *win = newwin(win_h, win_w, win_y, win_x);
+    if (!win) {
+        A2_LOG(LOG_WARN, TAG_UI, "Could not create confirmation popup");
+        return false;
+    }
     wbkgd(win, COLOR_PAIR(PAIR_POPUP)); // Color pairs standardized
     box(win, 0, 0);
     mvwprintw(win, 1, 2, "%s (y/n)", prompt);
@@ -52,6 +57,10 @@ bool ui_ask_input(const char *prompt, char *buffer, int max_len) {
     int win_x = (cols - win_w) / 2;
     
     WINDOW *win = newwin(win_h, win_w, win_y, win_x);
+    if (!win) {
+        A2_LOG(LOG_WARN, TAG_UI, "Could not create input popup");
+        return false;
+    }
     keypad(win, TRUE);
     wbkgd(win, COLOR_PAIR(PAIR_POPUP));
     box(win, 0, 0);
