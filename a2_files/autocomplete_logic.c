@@ -31,8 +31,8 @@ void editor_start_completion(EditorState *state) {
     while (start > 0 && (isalnum(line[start - 1]) || line[start - 1] == '_')) start--;
     state->input.completion_start_col = start;
     int len = state->cursor.col - start;
-    if (len == 0) return; 
-    strncpy(state->input.word_to_complete, &line[start], len);
+    if (len <= 0 || (size_t)len >= sizeof(state->input.word_to_complete)) return;
+    memcpy(state->input.word_to_complete, &line[start], (size_t)len);
     state->input.word_to_complete[len] = '\0';
     state->input.num_suggestions = 0;
     state->input.completion_items = NULL;
@@ -91,7 +91,10 @@ void editor_start_file_completion(EditorState *state) {
         state->input.completion_mode = COMPLETION_FILE;
         state->input.selected_suggestion = 0;
         state->input.completion_scroll_top = 0;
-        strncpy(state->input.word_to_complete, prefix, sizeof(state->input.word_to_complete) - 1);
+        size_t prefix_capacity = sizeof(state->input.word_to_complete) - 1;
+        size_t copy_len = (size_t)prefix_len < prefix_capacity ? (size_t)prefix_len : prefix_capacity;
+        memcpy(state->input.word_to_complete, prefix, copy_len);
+        state->input.word_to_complete[copy_len] = '\0';
         state->input.completion_start_col = prefix - state->input.command_buffer;
     }
 }
@@ -178,6 +181,12 @@ void editor_draw_completion_win(WINDOW *win, EditorState *state) {
     }
     if(state->input.completion_win) delwin(state->input.completion_win); 
     state->input.completion_win = newwin(win_h, win_w, win_y, win_x);
+    // The complete suggestions is bigger then allocated buffer for the window
+    // TODO: Increase the buffer size and logic to handle scrolling through suggestions
+    if (!state->input.completion_win) {
+        editor_set_status_msg(state, "Could not display completion suggestions.");
+        return;
+    }
     wbkgd(state->input.completion_win, COLOR_PAIR(9));
     for (int i = 0; i < win_h; i++) {
         int idx = state->input.completion_scroll_top + i;
@@ -231,7 +240,10 @@ void editor_start_theme_completion(EditorState *state) {
     if (state->input.num_suggestions > 0) {
         state->input.completion_mode = COMPLETION_FILE;
         state->input.selected_suggestion = 0; state->input.completion_scroll_top = 0;
-        strncpy(state->input.word_to_complete, prefix, sizeof(state->input.word_to_complete) - 1);
+        size_t prefix_capacity = sizeof(state->input.word_to_complete) - 1;
+        size_t copy_len = (size_t)prefix_len < prefix_capacity ? (size_t)prefix_len : prefix_capacity;
+        memcpy(state->input.word_to_complete, prefix, copy_len);
+        state->input.word_to_complete[copy_len] = '\0';
         state->input.completion_start_col = prefix - state->input.command_buffer;
     }
 }
