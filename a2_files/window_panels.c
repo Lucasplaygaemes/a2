@@ -84,6 +84,12 @@ void display_command_palette(EditorState *state) {
     int win_x = (cols - win_w) / 2;
 
     palette_win = newwin(win_h, win_w, win_y, win_x);
+    if (!palette_win) {
+        for (int i = 0; i < num_all_files; i++) free(all_files[i].path);
+        free(all_files);
+        editor_set_status_msg(state, "Cannot display command palette on this terminal size.");
+        return;
+    }
     keypad(palette_win, TRUE);
     wbkgd(palette_win, COLOR_PAIR(9));
 
@@ -299,6 +305,12 @@ void *display_fuzzy_finder(EditorState *state) {
     int win_y = (rows - win_h) / 2;
     int win_x = (cols - win_w) / 2;
     finder_win = newwin(win_h, win_w, win_y, win_x);
+    if (!finder_win) {
+        for (int i = 0; i < num_all_files; i++) free(all_files[i].path);
+        free(all_files);
+        editor_set_status_msg(state, "Cannot display file finder on this terminal size.");
+        return NULL;
+    }
     keypad(finder_win, TRUE);
     wbkgd(finder_win, COLOR_PAIR(9));
     int current_selection = 0;
