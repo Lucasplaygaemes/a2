@@ -551,7 +551,22 @@ void display_grep_results() {
     WINDOW *results_win; int rows, cols; getmaxyx(stdscr, rows, cols);
     int win_h = min(25, rows - 4); int win_w = cols - 10;
     int win_y = (rows - win_h) / 2; int win_x = (cols - win_w) / 2;
-    results_win = newwin(win_h, win_w, win_y, win_x); keypad(results_win, TRUE); wbkgd(results_win, COLOR_PAIR(9));
+    results_win = newwin(win_h, win_w, win_y, win_x);
+    if (!results_win) {
+        editor_set_status_msg(state, "Cannot display search results on this terminal size.");
+        for (int i = 0; i < global_grep_state.num_results; i++) {
+            free(global_grep_state.results[i].file_path);
+            free(global_grep_state.results[i].line_content);
+        }
+        free(global_grep_state.results);
+        pthread_mutex_lock(&global_grep_state.mutex);
+        global_grep_state.results = NULL;
+        global_grep_state.num_results = 0;
+        pthread_mutex_unlock(&global_grep_state.mutex);
+        return;
+    }
+    keypad(results_win, TRUE);
+    wbkgd(results_win, COLOR_PAIR(9));
     int current_selection = 0, top_of_list = 0;
     while (1) {
         werase(results_win); box(results_win, 0, 0);
