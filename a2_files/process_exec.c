@@ -255,13 +255,13 @@ int run_argv_to_file(char *const argv[], const char *out_file, bool append) {
             close(devnull_r);
         }
 
-        int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
         int out_fd = open(out_file, flags, 0644);
-        if (out_fd >= 0) {
-            dup2(out_fd, STDOUT_FILENO);
-            dup2(out_fd, STDERR_FILENO);
-            close(out_fd);
+        if (out_fd < 0 || dup2(out_fd, STDOUT_FILENO) < 0 || dup2(out_fd, STDERR_FILENO) < 0) {
+            if (out_fd >= 0) close(out_fd);
+            _exit(127);
         }
+        close(out_fd)
 
         execvp(argv[0], argv);
         _exit(127);
