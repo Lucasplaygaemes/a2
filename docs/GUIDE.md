@@ -22,7 +22,7 @@ It is not a finished Vim or Emacs. The command list below is what the code imple
 - Undo stores up to 512 buffer snapshots.
 - Syntax files configure keywords, types, standard functions, and comment delimiters (`COMMENT_LINE`, `COMMENT_BLOCK_START`, `COMMENT_BLOCK_END`).
 - `Alt+Shift+S` is bound to Show Symbols. To open the settings panel directly, use `:settings`.
-- Text motion: `k` (left), `ç` (right), `o` (up), `l` (down), alongside arrow keys. See [man/shortcuts_help.txt](man/shortcuts_help.txt).
+- Text motion: `k` (left), `ç` (right), `o` (up), `l` (down), alongside arrow keys. See [man/shortcuts_help.txt](../man/shortcuts_help.txt).
 
 ## Installation
 
