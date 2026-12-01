@@ -5,6 +5,7 @@
 A2 is a modal terminal text editor written in C from scratch. Inspired by the ergonomics of Vim and the extensibility of Emacs, it focuses on providing a cohesive developer environment inside the terminal without heavyweight runtime dependencies.
 
 The core architecture includes:
+
 - Modal editing engine (normal, insert, visual, and command modes).
 - Flexible window splits, layouts, and multiple workspaces.
 - Integrated LSP client (diagnostics, completion, hover, go to definition, rename, code actions).
@@ -24,19 +25,19 @@ Development is currently focused on stabilization, buffer data structures, and e
 - **Process Execution:** Subprocesses and external helpers are launched through a dedicated, safe `fork()`/`execvp()` pipeline (`process_exec.c`) with direct file descriptor piping, avoiding unsafe shell interpolation.
 - **Reverse Engineering Suite:** An optional plugin integrates with binary analysis tools (`r2`, `readelf`, `nm`) when installed on `PATH`. Decompilation leverages `r2 -c pdg` (r2ghidra).
 
-Comprehensive command and keybinding reference: [index.md](./index.md).
+Comprehensive command and keybinding reference: [index.md](./docs/GUIDE.md).
 Plugin API, lifecycle, build, and memory-check guidance: [plugins/README.md](./plugins/README.md).
 
 ## Hard limits
 
 Current compile-time constants in `a2_files/defs.h` (targeted for dynamic allocation in the buffer stabilization pass):
 
-| Limit | Value | Behavior |
-|---|---|---|
-| Lines in a buffer | 32768 | Maximum line capacity in current array model. |
-| Bytes per read chunk | 4096 | Lines exceeding chunk length are partitioned across buffer lines. |
-| Undo levels | 512 | History depth maintained in snapshot ring. |
-| Path stored on the buffer | 255 bytes | Buffer path storage bound. |
+| Limit                     | Value     | Behavior                                                          |
+| ------------------------- | --------- | ----------------------------------------------------------------- |
+| Lines in a buffer         | 32768     | Maximum line capacity in current array model.                     |
+| Bytes per read chunk      | 4096      | Lines exceeding chunk length are partitioned across buffer lines. |
+| Undo levels               | 512       | History depth maintained in snapshot ring.                        |
+| Path stored on the buffer | 255 bytes | Buffer path storage bound.                                        |
 
 ## Install
 
@@ -63,20 +64,23 @@ make ASAN=1     # AddressSanitizer, use this while cleaning the code
 ## Built with
 
 Linked or loaded by the editor itself:
+
 - **ncursesw** for the terminal UI.
 - **libvterm** for the integrated terminal.
 - **Jansson** for JSON (LSP and sessions).
 - **stb_image** (vendored, public domain / MIT) for image previews.
 
 Loaded at runtime with `dlopen`, not linked into the binary on purpose:
+
 - **libcurl** for dictionary downloads.
 - **Hunspell** for spell checking.
 
 Used only as external programs, and only by optional features or plugins:
+
 - **git**, **gcc** / **clang**, clipboard tools (`wl-copy`, `xclip`, `xsel`).
 - **radare2** (`r2`), if the reverse-engineering plugin is built and `r2` is on `PATH`.
 
-The editor never calls OpenSSL directly; any leftover `-lssl -lcrypto` flags were removed from the linker flags. A table in `editor_utils.c` only mentions those libraries so `:gcc` can suggest link flags when *your* C file includes `<openssl/ssl.h>`.
+The editor never calls OpenSSL directly; any leftover `-lssl -lcrypto` flags were removed from the linker flags. A table in `editor_utils.c` only mentions those libraries so `:gcc` can suggest link flags when _your_ C file includes `<openssl/ssl.h>`.
 
 ## License
 
@@ -85,4 +89,3 @@ a2 is licensed under [GPL-2.0-only](./LICENSE). The `LICENSE` file contains the 
 ## Contributing
 
 Bug fixes, documentation improvements, and architectural refactoring are welcome and appreciated. If proposing behavioral changes, please detail reproduction steps and manual test coverage.
-
