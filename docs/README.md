@@ -25,8 +25,8 @@ Development is currently focused on stabilization, buffer data structures, and e
 - **Process Execution:** Subprocesses and external helpers are launched through a dedicated, safe `fork()`/`execvp()` pipeline (`process_exec.c`) with direct file descriptor piping, avoiding unsafe shell interpolation.
 - **Reverse Engineering Suite:** An optional plugin integrates with binary analysis tools (`r2`, `readelf`, `nm`) when installed on `PATH`. Decompilation leverages `r2 -c pdg` (r2ghidra).
 
-Comprehensive command and keybinding reference: [index.md](./docs/GUIDE.md).
-Plugin API, lifecycle, build, and memory-check guidance: [plugins/README.md](./plugins/README.md).
+Comprehensive command and keybinding reference can be find at the: [Guide.md](./docs/GUIDE.md).
+For plugin API, lifecycle, build, and memory-check guidance, check out: [plugins/README.md](./plugins/README.md).
 
 ## Hard limits
 
