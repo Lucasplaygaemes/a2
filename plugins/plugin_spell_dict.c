@@ -20,6 +20,15 @@
 static const A2PluginAPI *g_api = NULL;
 static Hunhandle *g_hunspell_handle = NULL;
 static char g_current_spell_lang[32] = "";
+static pthread_t g_dictionary_thread;
+static bool g_dictionary_thread_active = false;
+
+static void wait_for_dictionary_thread(void) {
+    if (g_dictionary_thread_active) {
+        pthread_join(g_dictionary_thread, NULL);
+        g_dictionary_thread_active = false;
+    }
+}
 
 static void strip_html_tags(char *str) {
     char *src = str;
@@ -68,7 +77,19 @@ static void *dictionary_fetch_thread(void *arg) {
     mkdir(cache_dir, 0755);
 
     char cache_path[1024];
-    snprintf(cache_path, sizeof(cache_path), "%.400s/en_%.100s.json", cache_dir, data->word);
+    int cache_prefix_len = snprintf(cache_path, sizeof(cache_path), "%.400s/en_", cache_dir);
+    for (size_t i = 0; data->word[i] && cache_prefix_len >= 0; i++) {
+        size_t offset = (size_t)cache_prefix_len + i * 2;
+        if (offset + 2 >= sizeof(cache_path)) break;
+        snprintf(cache_path + offset, sizeof(cache_path) - offset, "%02x",
+                 (unsigned char)data->word[i]);
+    }
+    size_t cache_suffix_len = strlen(cache_path);
+    if (cache_suffix_len + sizeof(".json") > sizeof(cache_path)) {
+        free(data);
+        return NULL;
+    }
+    memcpy(cache_path + cache_suffix_len, ".json", sizeof(".json"));
 
     FILE *f = fopen(cache_path, "r");
     char *json_text = NULL;
@@ -196,15 +217,19 @@ static void cmd_dict(EditorState *state, const char *args) {
         return;
     }
 
+    wait_for_dictionary_thread();
     g_api->set_status_msg(state, "Looking up '%s' in Wiktionary...", word);
 
     DictFetchData *tdata = malloc(sizeof(DictFetchData));
     snprintf(tdata->word, sizeof(tdata->word), "%s", word);
     tdata->state = state;
 
-    pthread_t thread;
-    pthread_create(&thread, NULL, dictionary_fetch_thread, tdata);
-    pthread_detach(thread);
+    if (pthread_create(&g_dictionary_thread, NULL, dictionary_fetch_thread, tdata) != 0) {
+        free(tdata);
+        g_api->set_status_msg(state, "Wiktionary: Could not start lookup.");
+        return;
+    }
+    g_dictionary_thread_active = true;
 }
 
 static void cmd_spell(EditorState *state, const char *args) {
@@ -325,6 +350,7 @@ bool a2_plugin_init(const A2PluginAPI *api) {
 }
 
 void a2_plugin_cleanup(void) {
+    wait_for_dictionary_thread();
     if (g_hunspell_handle) {
         Hunspell_destroy(g_hunspell_handle);
         g_hunspell_handle = NULL;

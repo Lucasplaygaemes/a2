@@ -26,6 +26,24 @@
 
 void load_global_config();
 
+static bool append_quoted_terminal_arg(char *buffer, size_t buffer_size,
+                                       size_t *offset, const char *arg) {
+    size_t needed = 2;
+    for (const char *p = arg; *p; p++) {
+        needed += (*p == '"' || *p == '\\') ? 2 : 1;
+    }
+    if (*offset > buffer_size || needed >= buffer_size - *offset) return false;
+
+    buffer[(*offset)++] = '"';
+    for (const char *p = arg; *p; p++) {
+        if (*p == '"' || *p == '\\') buffer[(*offset)++] = '\\';
+        buffer[(*offset)++] = *p;
+    }
+    buffer[(*offset)++] = '"';
+    buffer[*offset] = '\0';
+    return true;
+}
+
 static void process_gdb_command(EditorState *state, const char *args, bool tui_mode) {
     char gdb_cmd[1024];
     const char *flag = tui_mode ? "-tui" : "-q";
@@ -44,14 +62,24 @@ static void process_gdb_command(EditorState *state, const char *args, bool tui_m
             }
             
             if (access(target, X_OK) == 0) {
-                snprintf(gdb_cmd, sizeof(gdb_cmd), "gdb %s \"%s\"", flag, target);
+                snprintf(gdb_cmd, sizeof(gdb_cmd), "gdb %s ", flag);
+                size_t offset = strlen(gdb_cmd);
+                if (!append_quoted_terminal_arg(gdb_cmd, sizeof(gdb_cmd), &offset, target)) {
+                    editor_set_status_msg(state, "GDB target path is too long.");
+                    return;
+                }
             } else if (access("./a.out", X_OK) == 0) {
                 snprintf(gdb_cmd, sizeof(gdb_cmd), "gdb %s ./a.out", flag);
             } else {
                 editor_set_status_msg(state, "Compiling %s for debugging...", fn);
                 int res = run_cmd("gcc", "-g", fn, "-o", target, NULL);
                 if (res == 0 && access(target, X_OK) == 0) {
-                    snprintf(gdb_cmd, sizeof(gdb_cmd), "gdb %s \"%s\"", flag, target);
+                    snprintf(gdb_cmd, sizeof(gdb_cmd), "gdb %s ", flag);
+                    size_t offset = strlen(gdb_cmd);
+                    if (!append_quoted_terminal_arg(gdb_cmd, sizeof(gdb_cmd), &offset, target)) {
+                        editor_set_status_msg(state, "GDB target path is too long.");
+                        return;
+                    }
                 } else {
                     snprintf(gdb_cmd, sizeof(gdb_cmd), "gdb %s", flag);
                 }

@@ -4,12 +4,72 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <ctype.h>
+#include <string.h>
+#include <stdint.h>
 
 #include "window_management.h"
 #include "io_utils.h"
 #include "logger.h"
 
 #define ACTIVE_WS (workspace_manager.workspaces[workspace_manager.active_workspace_idx])
+
+static char **parse_terminal_command(const char *command, char **storage_out) {
+    size_t length = strlen(command);
+    if (length > (SIZE_MAX / sizeof(char *)) - 1) return NULL;
+
+    char *storage = malloc(length + 1);
+    char **argv = malloc((length + 1) * sizeof(*argv));
+    if (!storage || !argv) {
+        free(storage);
+        free(argv);
+        return NULL;
+    }
+    memcpy(storage, command, length + 1);
+
+    char *read = storage;
+    char *write = storage;
+    size_t argc = 0;
+    while (*read) {
+        while (isspace((unsigned char)*read)) read++;
+        if (!*read) break;
+
+        argv[argc++] = write;
+        char quote = '\0';
+        while (*read && (quote || !isspace((unsigned char)*read))) {
+            if (!quote && (*read == '\'' || *read == '"')) {
+                quote = *read++;
+            } else if (quote && *read == quote) {
+                quote = '\0';
+                read++;
+            } else if (*read == '\\' && !quote) {
+                read++;
+                if (!*read) {
+                    free(storage);
+                    free(argv);
+                    return NULL;
+                }
+                *write++ = *read++;
+            } else if (*read == '\\' && quote == '"' &&
+                       (read[1] == '"' || read[1] == '\\')) {
+                read++;
+                *write++ = *read++;
+            } else {
+                *write++ = *read++;
+            }
+        }
+        if (quote) {
+            free(storage);
+            free(argv);
+            return NULL;
+        }
+        while (isspace((unsigned char)*read)) read++;
+        *write++ = '\0';
+    }
+    argv[argc] = NULL;
+    *storage_out = storage;
+    return argv;
+}
 
 void update_size_pty(EditorWindow *jw) {
     if (jw->type != WINDOW_TYPE_TERMINAL || jw->term.pty_fd == -1) return;
@@ -203,35 +263,12 @@ void execute_command_in_terminal(const char *comando_str) {
         return;
     }
 
-    // Create a copy of the string, as strtok modifies it
-    char *str_copia = strdup(comando_str);
-    if (!str_copia) return;
-
-    // Array to store the arguments (e.g., "btop", "--utf-force")
-    char **argv = NULL;
-    int argc = 0;
-
-    // Use strtok to split the string into words (tokens) separated by spaces
-    char *token = strtok(str_copia, " ");
-    while (token != NULL) {
-        argc++;
-        argv = realloc(argv, sizeof(char*) * argc);
-        argv[argc - 1] = token;
-        token = strtok(NULL, " ");
-    }
-
-    // Add NULL at the end, which is required for the execvp function
-    argc++;
-    argv = realloc(argv, sizeof(char*) * argc);
-    argv[argc - 1] = NULL;
-
-    // Call our magic function that is already prepared!
-    if (argv) {
+    char *storage = NULL;
+    char **argv = parse_terminal_command(comando_str, &storage);
+    if (argv && argv[0]) {
         create_generic_terminal_window(argv);
     }
-
-    // Free the memory we allocated
-    free(str_copia);
+    free(storage);
     free(argv);
 }
 
@@ -244,29 +281,12 @@ void execute_command_in_new_workspace(const char *comando_str) {
         return;
     }
 
-    char *str_copia = strdup(comando_str);
-    if (!str_copia) return;
-
-    char **argv = NULL;
-    int argc = 0;
-
-    char *token = strtok(str_copia, " ");
-    while (token != NULL) {
-        argc++;
-        argv = realloc(argv, sizeof(char*) * argc);
-        argv[argc - 1] = token;
-        token = strtok(NULL, " ");
-    }
-
-    argc++;
-    argv = realloc(argv, sizeof(char*) * argc);
-    argv[argc - 1] = NULL;
-
-    if (argv) {
+    char *storage = NULL;
+    char **argv = parse_terminal_command(comando_str, &storage);
+    if (argv && argv[0]) {
         create_generic_terminal_window(argv);
     }
-
-    free(str_copia);
+    free(storage);
     free(argv);
 }
 
@@ -285,29 +305,12 @@ void execute_command_in_split(const char *comando_str) {
         return;
     }
 
-    char *str_copia = strdup(comando_str);
-    if (!str_copia) return;
-
-    char **argv = NULL;
-    int argc = 0;
-
-    char *token = strtok(str_copia, " ");
-    while (token != NULL) {
-        argc++;
-        argv = realloc(argv, sizeof(char*) * argc);
-        argv[argc - 1] = token;
-        token = strtok(NULL, " ");
-    }
-
-    argc++;
-    argv = realloc(argv, sizeof(char*) * argc);
-    argv[argc - 1] = NULL;
-
-    if (argv) {
+    char *storage = NULL;
+    char **argv = parse_terminal_command(comando_str, &storage);
+    if (argv && argv[0]) {
         create_generic_terminal_window(argv);
     }
-
-    free(str_copia);
+    free(storage);
     free(argv);
 
     recalculate_window_layout();
