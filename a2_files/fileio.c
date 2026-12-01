@@ -570,9 +570,8 @@ void save_file(EditorState *state) {
                         FILE *f = fopen(tmp_current, "w");
                         if (f) { fputs(current_str ? current_str : "", f); fclose(f); }
                         if (current_str) free(current_str);
-                        char diff_cmd[PATH_MAX * 2 + 100];
-                        snprintf(diff_cmd, sizeof(diff_cmd), "git diff --no-index -- \"%s\" \"%s\"", state->buffer.filename, tmp_current);
-                        run_and_display_command(diff_cmd, "--- DISK vs CURRENT BUFFER ---");
+                        char *const diff_argv[] = {"git", "diff", "--no-index", "--", state->buffer.filename, tmp_current, NULL};
+                        run_and_display_command(diff_argv, "--- DISK vs CURRENT BUFFER ---");
                         remove(tmp_current); free(tmp_current);
                     }
                     return;
@@ -1052,9 +1051,8 @@ void handle_file_recovery(EditorState *state, const char *original_filename, con
         
         switch (choice) {
             case RECOVER_DIFF: {
-                char diff_command[1024];
-                snprintf(diff_command, sizeof(diff_command), "git diff --no-index -- %s %s", original_filename, sv_filename);
-                run_and_display_command(diff_command, "--- DIFFERENCES ---");
+                char *const diff_argv[] = {"git", "diff", "--no-index", "--", (char *)original_filename, (char *)sv_filename, NULL};
+                run_and_display_command(diff_argv, "--- DIFFERENCES ---");
                 break; 
             }
             case RECOVER_FROM_SV:
@@ -1277,4 +1275,3 @@ char *load_default_theme_name() {
     free(theme_name);
     return NULL;
 }
-

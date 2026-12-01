@@ -789,6 +789,40 @@ void execute_shell_command(EditorState *state) {
     free(temp_output_file);
 }
 
+static int parse_compiler_args(char *args, char *argv[], int max_args) {
+    int argc = 0;
+    char *read = args;
+    char *write = args;
+
+    while (*read) {
+        while (isspace((unsigned char)*read)) read++;
+        if (!*read) break;
+        if (argc == max_args) return -1;
+
+        argv[argc++] = write;
+        char quote = '\0';
+        while (*read && (quote || !isspace((unsigned char)*read))) {
+            if (!quote && (*read == '\'' || *read == '"')) {
+                quote = *read++;
+            } else if (quote && *read == quote) {
+                quote = '\0';
+                read++;
+            } else if (*read == '\\' && quote != '\'') {
+                read++;
+                if (!*read) return -1;
+                *write++ = *read++;
+            } else {
+                *write++ = *read++;
+            }
+        }
+        if (quote) return -1;
+        while (isspace((unsigned char)*read)) read++;
+        *write++ = '\0';
+    }
+
+    return argc;
+}
+
 void compile_file(EditorState *state, char* args) {
     int ret;
     save_file(state);
@@ -798,9 +832,21 @@ void compile_file(EditorState *state, char* args) {
     }
     char output_filename[300];
     strncpy(output_filename, state->buffer.filename, sizeof(output_filename) - 1);
+    output_filename[sizeof(output_filename) - 1] = '\0';
     char *dot = strrchr(output_filename, '.'); if (dot) *dot = '\0';
-    char command[1024];
-    snprintf(command, sizeof(command), "gcc %s -o %s %s", state->buffer.filename, output_filename, args);
+    char args_copy[1024];
+    a2_strlcpy(args_copy, args ? args : "", sizeof(args_copy));
+    char *compiler_argv[1028];
+    compiler_argv[0] = "gcc";
+    compiler_argv[1] = state->buffer.filename;
+    compiler_argv[2] = "-o";
+    compiler_argv[3] = output_filename;
+    int args_count = parse_compiler_args(args_copy, &compiler_argv[4], 1023);
+    if (args_count < 0) {
+        editor_set_status_msg(state, "Invalid compiler arguments.");
+        return;
+    }
+    compiler_argv[4 + args_count] = NULL;
 
     char* temp_output_file = get_cache_filename("editor_compile_output.XXXXXX");
     if (!temp_output_file) {
@@ -816,7 +862,7 @@ void compile_file(EditorState *state, char* args) {
     }
     close(fd);
 
-    ret = run_shell_to_file(command, temp_output_file, false);
+    ret = run_argv_to_file(compiler_argv, temp_output_file, false);
 
     if (ret == 0) {
         char display_output_name[40];
@@ -831,7 +877,7 @@ void compile_file(EditorState *state, char* args) {
     free(temp_output_file);
 }
 
-void run_and_display_command(const char* command, const char* title) {
+void run_and_display_command(char *const argv[], const char* title) {
     char* temp_output_file = get_cache_filename("editor_cmd_output.XXXXXX");
     if (!temp_output_file) return;
 
@@ -842,7 +888,7 @@ void run_and_display_command(const char* command, const char* title) {
     }
     close(fd);
 
-    run_shell_to_file(command, temp_output_file, false);
+    run_argv_to_file(argv, temp_output_file, false);
     
     display_output_screen(title, temp_output_file);
     remove(temp_output_file);
@@ -855,9 +901,8 @@ void diff_command(EditorState *state, const char *args) {
         editor_set_status_msg(state, "Usage: :diff <file1> <file2>");
         return;
     }
-    char diff_cmd_str[1024];
-    snprintf(diff_cmd_str, sizeof(diff_cmd_str), "git diff --no-index -- %s %s", filename1, filename2);
-    run_and_display_command(diff_cmd_str, "--- Differences ---");
+    char *const argv[] = {"git", "diff", "--no-index", "--", filename1, filename2, NULL};
+    run_and_display_command(argv, "--- Differences ---");
 }
 
 void add_to_command_history(EditorState *state, const char* command) {

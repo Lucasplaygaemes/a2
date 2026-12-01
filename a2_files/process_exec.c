@@ -261,7 +261,7 @@ int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
             if (out_fd >= 0) close(out_fd);
             _exit(127);
         }
-        close(out_fd)
+        close(out_fd);
 
         execvp(argv[0], argv);
         _exit(127);

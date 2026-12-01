@@ -20,7 +20,7 @@
 #include <limits.h>
 
 // Forward declare for use in explorer
-void run_and_display_command(const char* command, const char* title);
+void run_and_display_command(char *const argv[], const char* title);
 
 
 // Returns an icon based on filename and type (dir/file), respecting the configured mode
@@ -624,18 +624,19 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                 }
                 
                 if (file1 && file2) {
-                    char cmd[PATH_MAX * 2 + 50];
-                    // --no-index allows to diff files whom git isn't tracking
-                    snprintf(cmd, sizeof(cmd), "git diff --no-index -- \"%s/%s\" \"%s/%s\"", state->current_path, file1, state->current_path, file2);
-                    run_and_display_command(cmd, "Diff selected files");
+                    char file1_path[PATH_MAX], file2_path[PATH_MAX];
+                    a2_path_join(file1_path, sizeof(file1_path), state->current_path, file1);
+                    a2_path_join(file2_path, sizeof(file2_path), state->current_path, file2);
+                    // --no-index allows diffing files not tracked by git.
+                    char *const argv[] = {"git", "diff", "--no-index", "--", file1_path, file2_path, NULL};
+                    run_and_display_command(argv, "Diff selected files");
                 }
             }
             
             else if (state->num_entries > 0 && !state->is_dir[state->selection]) {
-                    char cmd[PATH_MAX + 50];
                     // "git diff HEAD -- file"  mostra what have changed in the last commit
-                    snprintf(cmd, sizeof(cmd), "git diff HEAD -- \"%s\"", selected_path);
-                    run_and_display_command(cmd, "File Diff");                   
+                    char *const argv[] = {"git", "diff", "HEAD", "--", selected_path, NULL};
+                    run_and_display_command(argv, "File Diff");
             }
             break;
         case 'C':     // commit
@@ -659,23 +660,24 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                         create_generic_terminal_window(cmd);
                         
                     } else {
-                        char cmd[PATH_MAX + 512]; // incrising buffer
-                        snprintf(cmd, sizeof(cmd), "git commit -m \"%s\"", msg);
-                        run_and_display_command(cmd, "Git Commit Result");
+                        char *const argv[] = {"git", "commit", "-m", msg, NULL};
+                        run_and_display_command(argv, "Git Commit Result");
                     }
                     explorer_reload_entries(state);
                 }
                 // cenary 1: normal message
                 else {
-                    char cmd[PATH_MAX + 256];
-                    snprintf(cmd, sizeof(cmd), "git commit -m \"%s\"", msg);
-                    run_and_display_command(cmd , "Git Commit Result");
+                    char *const argv[] = {"git", "commit", "-m", msg, NULL};
+                    run_and_display_command(argv, "Git Commit Result");
                     explorer_reload_entries(state);
                 }
             }
             break;
         case 'p':
-            run_and_display_command("git push", "Git Push Result");
+            {
+                char *const argv[] = {"git", "push", NULL};
+                run_and_display_command(argv, "Git Push Result");
+            }
             break;
         case 'P':
             state->show_preview = !state->show_preview;
@@ -876,9 +878,8 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
             break;
         case 'b': // git blame
             if (state->num_entries > 0 && !state->is_dir[state->selection]) {
-                char cmd[PATH_MAX + 50];
-                snprintf(cmd, sizeof(cmd), "git blame \"%s\"", selected_path);
-                run_and_display_command(cmd, "Git Blame");
+                char *const argv[] = {"git", "blame", "--", selected_path, NULL};
+                run_and_display_command(argv, "Git Blame");
             }
             break;
         case 'X': // execute
