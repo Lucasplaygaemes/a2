@@ -26,7 +26,7 @@ static void format_current_buffer(EditorState *state) {
         return;
     }
 
-    const char *filename = state->buffer.filename;
+    char *filename = state->buffer.filename;
     if (strcmp(filename, "[No Name]") == 0 || access(filename, F_OK) != 0) {
         g_api->set_status_msg(state, "Formatter: Save the file before formatting.");
         return;
@@ -38,7 +38,7 @@ static void format_current_buffer(EditorState *state) {
         return;
     }
 
-    char cmd[1024] = {0};
+    char *formatter_argv[5] = {NULL};
     char tool_name[64] = {0};
 
     if (strcmp(ext, ".c") == 0 || strcmp(ext, ".h") == 0 ||
@@ -46,25 +46,34 @@ static void format_current_buffer(EditorState *state) {
         strcmp(ext, ".cc") == 0 || strcmp(ext, ".cxx") == 0) {
         if (is_tool_installed("clang-format")) {
             strncpy(tool_name, "clang-format", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "clang-format -i \"%s\"", filename);
+            formatter_argv[0] = "clang-format";
+            formatter_argv[1] = "-i";
+            formatter_argv[2] = filename;
         }
     } else if (strcmp(ext, ".go") == 0) {
         if (is_tool_installed("gofmt")) {
             strncpy(tool_name, "gofmt", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "gofmt -w \"%s\"", filename);
+            formatter_argv[0] = "gofmt";
+            formatter_argv[1] = "-w";
+            formatter_argv[2] = filename;
         }
     } else if (strcmp(ext, ".py") == 0) {
         if (is_tool_installed("black")) {
             strncpy(tool_name, "black", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "black -q \"%s\" 2>/dev/null", filename);
+            formatter_argv[0] = "black";
+            formatter_argv[1] = "-q";
+            formatter_argv[2] = filename;
         } else if (is_tool_installed("autopep8")) {
             strncpy(tool_name, "autopep8", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "autopep8 --in-place \"%s\"", filename);
+            formatter_argv[0] = "autopep8";
+            formatter_argv[1] = "--in-place";
+            formatter_argv[2] = filename;
         }
     } else if (strcmp(ext, ".rs") == 0) {
         if (is_tool_installed("rustfmt")) {
             strncpy(tool_name, "rustfmt", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "rustfmt \"%s\"", filename);
+            formatter_argv[0] = "rustfmt";
+            formatter_argv[1] = filename;
         }
     } else if (strcmp(ext, ".js") == 0 || strcmp(ext, ".jsx") == 0 ||
                strcmp(ext, ".ts") == 0 || strcmp(ext, ".tsx") == 0 ||
@@ -72,22 +81,29 @@ static void format_current_buffer(EditorState *state) {
                strcmp(ext, ".html") == 0 || strcmp(ext, ".css") == 0) {
         if (is_tool_installed("prettier")) {
             strncpy(tool_name, "prettier", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "prettier --write \"%s\" 2>/dev/null", filename);
+            formatter_argv[0] = "prettier";
+            formatter_argv[1] = "--write";
+            formatter_argv[2] = filename;
         } else if (is_tool_installed("npx")) {
             strncpy(tool_name, "npx prettier", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "npx prettier --write \"%s\" 2>/dev/null", filename);
+            formatter_argv[0] = "npx";
+            formatter_argv[1] = "prettier";
+            formatter_argv[2] = "--write";
+            formatter_argv[3] = filename;
         } else if (is_tool_installed("clang-format")) {
             strncpy(tool_name, "clang-format", sizeof(tool_name) - 1);
-            snprintf(cmd, sizeof(cmd), "clang-format -i \"%s\"", filename);
+            formatter_argv[0] = "clang-format";
+            formatter_argv[1] = "-i";
+            formatter_argv[2] = filename;
         }
     }
 
-    if (cmd[0] == '\0') {
+    if (!formatter_argv[0]) {
         g_api->set_status_msg(state, "Formatter: No installed formatter found for extension '%s'", ext);
         return;
     }
 
-    int result = run_shell_command(cmd);
+    int result = run_argv(formatter_argv);
     if (result == 0) {
         g_api->reload_file(state);
         char fname_copy[PATH_MAX];
