@@ -13,6 +13,7 @@ typedef enum {
     A2_EVENT_BUFFER_OPENED,
     A2_EVENT_LSP_DIAGNOSTICS,
     A2_EVENT_KEY_PRESSED,
+    A2_EVENT_IDLE,
     A2_EVENT_MAX
 } A2EventType;
 

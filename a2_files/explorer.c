@@ -5,6 +5,7 @@
 #include "themes.h"
 #include "screen_ui.h"
 #include "process_exec.h"
+#include "cache.h"
 
 
 #include <dirent.h>
@@ -113,47 +114,72 @@ void update_git_statuses(ExplorerState *state) {
         return;
     }
     
-    char command[PATH_MAX + 50];
-    snprintf(command, sizeof(command), "git -C \"%s\" status --porcelain -z", state->current_path);
-    
-    FILE *fp = popen(command, "r");
+    char *status_path = get_cache_filename("explorer_git_status.XXXXXX");
+    if (!status_path) return;
+    int fd = mkstemp(status_path);
+    if (fd < 0) {
+        free(status_path);
+        return;
+    }
+    close(fd);
+    char *const argv[] = {
+        "git", "-C", state->current_path, "status", "--porcelain=v1", "-z", NULL
+    };
+    if (run_argv_to_file(argv, status_path, false) != 0) {
+        remove(status_path);
+        free(status_path);
+        return;
+    }
+    FILE *fp = fopen(status_path, "r");
+    remove(status_path);
+    free(status_path);
     if (!fp) return;
-    
-    char status[3];
-    int ch;
-    
-    while((ch = fgetc(fp)) != EOF) {
-        status[0] = (char)ch;
-        status[1] = (char)fgetc(fp);
-        status[2] = '\0';
-        fgetc(fp);
-        
-        
+
+    int first_status;
+    while ((first_status = fgetc(fp)) != EOF) {
+        int second_status = fgetc(fp);
+        int separator = fgetc(fp);
+        if (second_status == EOF || separator != ' ') break;
+        char status[2] = {(char)first_status, (char)second_status};
+
         char path_buffer[PATH_MAX];
-        int i = 0;
-        while ((ch = fgetc(fp)) != EOF && ch != '\0' && i < PATH_MAX - 1) {
-            path_buffer[i++] = (char)ch;
+        size_t path_len = 0;
+        bool path_fits = true;
+        int ch;
+        while ((ch = fgetc(fp)) != EOF && ch != '\0') {
+            if (path_len + 1 < sizeof(path_buffer)) {
+                path_buffer[path_len++] = (char)ch;
+            } else {
+                path_fits = false;
+            }
         }
-        path_buffer[i] = '\0';
-        
+        if (ch == EOF) break;
+        if (!path_fits) {
+            if (status[0] == 'R' || status[0] == 'C' ||
+                status[1] == 'R' || status[1] == 'C') {
+                while ((ch = fgetc(fp)) != EOF && ch != '\0') {}
+            }
+            continue;
+        }
+        path_buffer[path_len] = '\0';
         char *filename = basename(path_buffer);
-        
+
         for (int k = 0; k < state->num_entries; k++) {
             if (strcmp(state->entries[k], filename) == 0) {
-                // visual priority
-                // ?
-                // M or A firts colunm (staged)
-                // M second colunm staged
-                
                 if (status[0] == '?' && status[1] == '?') state->git_status[k] = '?';
-                else if (status[0] !=  ' ' && status[0] != '?') state->git_status[k] = '+';
+                else if (status[0] != ' ' && status[0] != '?') state->git_status[k] = '+';
                 else if (status[1] != ' ') state->git_status[k] = '*';
-                
                 break;
             }
         }
+
+        if (status[0] == 'R' || status[0] == 'C' ||
+            status[1] == 'R' || status[1] == 'C') {
+            while ((ch = fgetc(fp)) != EOF && ch != '\0') {}
+            if (ch == EOF) break;
+        }
     }
-    pclose(fp);    
+    fclose(fp);
 }
 
 // Variável global temporária para ser usada pelo qsort

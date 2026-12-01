@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <stdint.h>
+#include <limits.h>
 
 #include "editor_utils.h"
 #include "screen_ui.h"
@@ -18,16 +20,39 @@ void search_in_file(const char *file_path, const char *pattern, ContentSearchRes
     while (fgets(line, sizeof(line), f)) {
         if (strstr(line, pattern)) {
             if (*count >= *capacity) {
-                *capacity = (*capacity == 0) ? 128 : *capacity * 2;
-                *results = realloc(*results, sizeof(ContentSearchResult) * *capacity);
-                if (!*results) { fclose(f); return; }
+                int new_capacity = *capacity == 0 ? 128 : *capacity;
+                if (new_capacity > INT_MAX / 2) {
+                    fclose(f);
+                    return;
+                }
+                if (*capacity != 0) new_capacity *= 2;
+                if ((size_t)new_capacity > SIZE_MAX / sizeof(**results)) {
+                    fclose(f);
+                    return;
+                }
+                ContentSearchResult *grown = realloc(
+                    *results, sizeof(**results) * (size_t)new_capacity);
+                if (!grown) {
+                    fclose(f);
+                    return;
+                }
+                *results = grown;
+                *capacity = new_capacity;
             }
 
             line[strcspn(line, "\n")] = 0; // Remove newline
 
-            (*results)[*count].file_path = strdup(file_path);
+            char *result_path = strdup(file_path);
+            char *line_content = strdup(trim_whitespace(line));
+            if (!result_path || !line_content) {
+                free(result_path);
+                free(line_content);
+                fclose(f);
+                return;
+            }
+            (*results)[*count].file_path = result_path;
             (*results)[*count].line_number = line_num;
-            (*results)[*count].line_content = strdup(trim_whitespace(line));
+            (*results)[*count].line_content = line_content;
             (*count)++;
         }
         line_num++;
@@ -49,10 +74,11 @@ void recursive_content_search(const char *base_path, const char *pattern, Conten
             continue;
         }
 
-        snprintf(path, sizeof(path), "%s/%s", base_path, dir->d_name);
+        int path_len = snprintf(path, sizeof(path), "%s/%s", base_path, dir->d_name);
+        if (path_len < 0 || (size_t)path_len >= sizeof(path)) continue;
 
         struct stat st;
-        if (stat(path, &st) == 0) {
+        if (lstat(path, &st) == 0) {
             if (S_ISDIR(st.st_mode)) {
                 recursive_content_search(path, pattern, results, count, capacity);
             } else if (S_ISREG(st.st_mode)) {

@@ -696,13 +696,8 @@ void save_file(EditorState *state) {
                fsync(fileno(temp_file));
                fclose(temp_file);
                
-               // Use cat to write to sudo tee, this will unfortunately overwrite in place rather than atomic rename
-               // because sudo mv might have issues across mount points. 
-               char command[PATH_MAX * 2 + 50];
-               snprintf(command, sizeof(command), "cat \"%s\" | sudo tee \"%s\" > /dev/null", temp_sudo_filename, state->buffer.filename);
-               
                def_prog_mode(); endwin();
-               int ret = run_shell_command(command);
+               int ret = run_cmd("sudo", "cp", "--", temp_sudo_filename, state->buffer.filename, NULL);
                reset_prog_mode(); refresh(); redraw_all_windows();
                
                remove(temp_sudo_filename); free(temp_sudo_filename);

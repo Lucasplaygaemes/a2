@@ -13,6 +13,7 @@
 #include "project.h"
 #include "timer.h"
 #include "direct_navigation.h"
+#include "process_exec.h"
 #include <pthread.h>
 #include <unistd.h>
 #include <ctype.h>
@@ -81,39 +82,80 @@ void editor_update_git_gutter(EditorState *state) {
         if (state->buffer.git_gutter) { free(state->buffer.git_gutter); state->buffer.git_gutter = NULL; }
         return;
     }
-    if (state->buffer.git_gutter) free(state->buffer.git_gutter);
-    state->buffer.git_gutter = malloc(state->buffer.num_lines);
-    memset(state->buffer.git_gutter, ' ', state->buffer.num_lines);
-    char cmd[PATH_MAX + 100];
-    snprintf(cmd, sizeof(cmd), "git diff --unified=0 \"%s\" 2>/dev/null", state->buffer.filename);
-    FILE *fp = popen(cmd, "r");
-    if (!fp) return;
+    if (state->buffer.num_lines <= 0) return;
+    char *new_gutter = malloc((size_t)state->buffer.num_lines);
+    if (!new_gutter) return;
+    memset(new_gutter, ' ', (size_t)state->buffer.num_lines);
+
+    char *diff_path = get_cache_filename("git_gutter.XXXXXX");
+    if (!diff_path) {
+        free(new_gutter);
+        return;
+    }
+    int fd = mkstemp(diff_path);
+    if (fd < 0) {
+        free(diff_path);
+        free(new_gutter);
+        return;
+    }
+    close(fd);
+    char *const argv[] = {
+        "git", "diff", "--unified=0", "--", state->buffer.filename, NULL
+    };
+    int result = run_argv_to_file(argv, diff_path, false);
+    if (result != 0 && result != 1) {
+        remove(diff_path);
+        free(diff_path);
+        free(new_gutter);
+        return;
+    }
+    FILE *fp = fopen(diff_path, "r");
+    remove(diff_path);
+    free(diff_path);
+    if (!fp) {
+        free(new_gutter);
+        return;
+    }
     char line[1024];
     while (fgets(line, sizeof(line), fp)) {
         if (strncmp(line, "@@", 2) == 0) {
-            int old_start, old_count = 1, new_start, new_count = 1;
-            char *minus = strchr(line, '-');
-            char *plus = strchr(line, '+');
-            if (!minus || !plus) continue;
-            if (sscanf(minus, "-%d,%d", &old_start, &old_count) != 2) sscanf(minus, "-%d", &old_start);
-            if (sscanf(plus, "+%d,%d", &new_start, &new_count) != 2) sscanf(plus, "+%d", &new_start);
+            int old_start = 0, old_count = 1, new_start = 0, new_count = 1;
+            int parsed = sscanf(line, "@@ -%d,%d +%d,%d", &old_start, &old_count,
+                                &new_start, &new_count);
+            if (parsed != 4) {
+                old_count = new_count = 1;
+                parsed = sscanf(line, "@@ -%d,%d +%d", &old_start, &old_count,
+                                &new_start);
+                if (parsed != 3) {
+                    old_count = new_count = 1;
+                    parsed = sscanf(line, "@@ -%d +%d,%d", &old_start, &new_start,
+                                    &new_count);
+                }
+                if (parsed != 3) {
+                    old_count = new_count = 1;
+                    parsed = sscanf(line, "@@ -%d +%d", &old_start, &new_start);
+                }
+            }
+            if (parsed < 2) continue;
             if (new_count == 0) {
                 int idx = new_start;
-                if (idx >= 0 && idx < state->buffer.num_lines) state->buffer.git_gutter[idx] = '-';
+                if (idx >= 0 && idx < state->buffer.num_lines) new_gutter[idx] = '-';
             } else if (old_count == 0) {
                 for (int i = 0; i < new_count; i++) {
                     int idx = new_start + i - 1;
-                    if (idx >= 0 && idx < state->buffer.num_lines) state->buffer.git_gutter[idx] = '+';
+                    if (idx >= 0 && idx < state->buffer.num_lines) new_gutter[idx] = '+';
                 }
             } else {
                 for (int i = 0; i < new_count; i++) {
                     int idx = new_start + i - 1;
-                    if (idx >= 0 && idx < state->buffer.num_lines) state->buffer.git_gutter[idx] = '~';
+                    if (idx >= 0 && idx < state->buffer.num_lines) new_gutter[idx] = '~';
                 }
             }
         }
     }
-    pclose(fp);
+    fclose(fp);
+    free(state->buffer.git_gutter);
+    state->buffer.git_gutter = new_gutter;
     state->buffer.is_dirty = true;
 }
 
@@ -549,6 +591,10 @@ void display_grep_results() {
     EditorState *state = ACTIVE_WS->windows[ACTIVE_WS->active_window_idx]->state;
     if (global_grep_state.num_results == 0) { editor_set_status_msg(state, "Nenhum resultado para '%s'", global_grep_state.search_term); return; }
     WINDOW *results_win; int rows, cols; getmaxyx(stdscr, rows, cols);
+    if (rows < 8 || cols < 20) {
+        editor_set_status_msg(state, "Terminal is too small to display search results.");
+        return;
+    }
     int win_h = min(25, rows - 4); int win_w = cols - 10;
     int win_y = (rows - win_h) / 2; int win_x = (cols - win_w) / 2;
     results_win = newwin(win_h, win_w, win_y, win_x);
@@ -575,7 +621,7 @@ void display_grep_results() {
         for (int i = 0; y_pos < win_h - 1; i++) {
             int idx = top_of_list + i; if (idx >= global_grep_state.num_results) break;
             if (idx == current_selection) wattron(results_win, A_REVERSE);
-            char dp[win_w - 4]; snprintf(dp, sizeof(dp), "%s:%d", global_grep_state.results[idx].file_path, global_grep_state.results[idx].line_number);
+            char dp[PATH_MAX + 32]; snprintf(dp, sizeof(dp), "%s:%d", global_grep_state.results[idx].file_path, global_grep_state.results[idx].line_number);
             mvwprintw(results_win, y_pos++, 2, "%.*s", win_w - 3, dp);
             if (y_pos < win_h - 1) mvwprintw(results_win, y_pos++, 6, "%.*s", win_w - 7, global_grep_state.results[idx].line_content);
             if (idx == current_selection) wattroff(results_win, A_REVERSE);

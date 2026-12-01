@@ -1411,6 +1411,7 @@ int main(int argc, char *argv[]) {
         } else {
             pthread_mutex_unlock(&global_grep_state.mutex);
         }
+        plugin_engine_trigger_event(NULL, A2_EVENT_IDLE, NULL);
         redraw_all_windows();
     }
     
