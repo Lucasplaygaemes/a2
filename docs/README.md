@@ -27,7 +27,7 @@ Development is currently focused on stabilization, buffer data structures, and e
 
 Comprehensive command and keybinding reference can be find at the: [Guide.md](./GUIDE.md).
 
-For plugin API, lifecycle, build, and memory-check guidance, check out: [Plugins/README.md](./plugins/README.md).
+For plugin API, lifecycle, build, and memory-check guidance, check out: [Plugins/README.md](../plugins/README.md).
 
 ## Hard limits
 
