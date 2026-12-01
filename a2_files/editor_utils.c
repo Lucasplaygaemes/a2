@@ -138,8 +138,8 @@ void editor_update_git_gutter(EditorState *state) {
             }
             if (parsed < 2) continue;
             if (new_count == 0) {
-                int idx = new_start;
-                if (idx >= 0 && idx < state->buffer.num_lines) new_gutter[idx] = '-';
+                int idx = new_start > 0 ? new_start - 1 : 0;
+                if (idx < state->buffer.num_lines) new_gutter[idx] = '-';
             } else if (old_count == 0) {
                 for (int i = 0; i < new_count; i++) {
                     int idx = new_start + i - 1;

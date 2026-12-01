@@ -22,6 +22,7 @@ static Hunhandle *g_hunspell_handle = NULL;
 static char g_current_spell_lang[32] = "";
 static pthread_t g_dictionary_thread;
 static bool g_dictionary_thread_active = false;
+static bool g_dictionary_thread_finished = true;
 static pthread_mutex_t g_dictionary_result_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool g_dictionary_result_ready = false;
 static char g_dictionary_result_path[512];
@@ -32,6 +33,12 @@ static void wait_for_dictionary_thread(void) {
         pthread_join(g_dictionary_thread, NULL);
         g_dictionary_thread_active = false;
     }
+}
+
+static void mark_dictionary_thread_finished(void) {
+    pthread_mutex_lock(&g_dictionary_result_mutex);
+    g_dictionary_thread_finished = true;
+    pthread_mutex_unlock(&g_dictionary_result_mutex);
 }
 
 static void strip_html_tags(char *str) {
@@ -95,6 +102,12 @@ static void show_pending_dictionary_result(EditorState *state) {
 
 static void on_editor_idle(EditorState *state, void *event_data) {
     (void)event_data;
+    pthread_mutex_lock(&g_dictionary_result_mutex);
+    bool finished = g_dictionary_thread_finished;
+    pthread_mutex_unlock(&g_dictionary_result_mutex);
+    if (g_dictionary_thread_active && finished) {
+        wait_for_dictionary_thread();
+    }
     show_pending_dictionary_result(state);
 }
 
@@ -107,6 +120,7 @@ static void *dictionary_fetch_thread(void *arg) {
                                  home ? home : ".");
     if (cache_dir_len < 0 || (size_t)cache_dir_len >= sizeof(cache_dir)) {
         free(data);
+        mark_dictionary_thread_finished();
         return NULL;
     }
     mkdir(cache_dir, 0755);
@@ -117,6 +131,7 @@ static void *dictionary_fetch_thread(void *arg) {
     if (cache_prefix_len < 0 || (size_t)cache_prefix_len >= sizeof(cache_path) ||
         word_len > (sizeof(cache_path) - (size_t)cache_prefix_len - sizeof(".json")) / 2) {
         free(data);
+        mark_dictionary_thread_finished();
         return NULL;
     }
     static const char hex[] = "0123456789abcdef";
@@ -134,7 +149,8 @@ static void *dictionary_fetch_thread(void *arg) {
     if (f) {
         if (fseek(f, 0, SEEK_END) == 0) {
             long fsize = ftell(f);
-            if (fsize >= 0 && (uintmax_t)fsize < SIZE_MAX && fseek(f, 0, SEEK_SET) == 0) {
+            if (fsize >= 0 && fsize <= 4 * 1024 * 1024 &&
+                (uintmax_t)fsize < SIZE_MAX && fseek(f, 0, SEEK_SET) == 0) {
                 json_text = malloc((size_t)fsize + 1);
                 if (json_text) {
                     size_t bytes_read = fread(json_text, 1, (size_t)fsize, f);
@@ -192,6 +208,7 @@ static void *dictionary_fetch_thread(void *arg) {
     if (!rf) {
         free(data);
         if (json_text) free(json_text);
+        mark_dictionary_thread_finished();
         return NULL;
     }
 
@@ -238,6 +255,7 @@ static void *dictionary_fetch_thread(void *arg) {
             }
             json_decref(root);
         } else {
+            if (root) json_decref(root);
             fprintf(rf, "Error parsing Wiktionary response for '%s'.\n", data->word);
         }
     }
@@ -248,6 +266,7 @@ static void *dictionary_fetch_thread(void *arg) {
     snprintf(g_dictionary_result_path, sizeof(g_dictionary_result_path), "%s", result_file);
     snprintf(g_dictionary_result_word, sizeof(g_dictionary_result_word), "%s", data->word);
     g_dictionary_result_ready = true;
+    g_dictionary_thread_finished = true;
     pthread_mutex_unlock(&g_dictionary_result_mutex);
     free(data);
     return NULL;
@@ -264,7 +283,16 @@ static void cmd_dict(EditorState *state, const char *args) {
         return;
     }
 
-    wait_for_dictionary_thread();
+    if (g_dictionary_thread_active) {
+        pthread_mutex_lock(&g_dictionary_result_mutex);
+        bool finished = g_dictionary_thread_finished;
+        pthread_mutex_unlock(&g_dictionary_result_mutex);
+        if (!finished) {
+            g_api->set_status_msg(state, "A Wiktionary lookup is already in progress.");
+            return;
+        }
+        wait_for_dictionary_thread();
+    }
     show_pending_dictionary_result(state);
     g_api->set_status_msg(state, "Looking up '%s' in Wiktionary...", word);
 
@@ -275,8 +303,12 @@ static void cmd_dict(EditorState *state, const char *args) {
     }
     snprintf(tdata->word, sizeof(tdata->word), "%s", word);
 
+    pthread_mutex_lock(&g_dictionary_result_mutex);
+    g_dictionary_thread_finished = false;
+    pthread_mutex_unlock(&g_dictionary_result_mutex);
     if (pthread_create(&g_dictionary_thread, NULL, dictionary_fetch_thread, tdata) != 0) {
         free(tdata);
+        mark_dictionary_thread_finished();
         g_api->set_status_msg(state, "Wiktionary: Could not start lookup.");
         return;
     }
@@ -408,7 +440,6 @@ void a2_plugin_cleanup(void) {
     g_dictionary_result_path[0] = '\0';
     g_dictionary_result_ready = false;
     pthread_mutex_unlock(&g_dictionary_result_mutex);
-    pthread_mutex_destroy(&g_dictionary_result_mutex);
     if (g_hunspell_handle) {
         Hunspell_destroy(g_hunspell_handle);
         g_hunspell_handle = NULL;
