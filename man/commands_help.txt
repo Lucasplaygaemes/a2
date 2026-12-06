@@ -20,6 +20,9 @@ Buffer bounds: The current buffer engine supports up to 32768 lines per file. Li
 - *a2 -c <command>* / *a2 --eval <command>*: Runs a command in headless mode. Repeat the option to run commands in order; this does not start the REPL.
 - *a2 --dump [file]*: Prints the buffer to stdout and exits. It can be combined with `--eval`.
 
+See [Headless Mode](headless_help.txt) for how startup, the REPL, evaluated
+commands, and buffer dumping work.
+
 Headless commands include:
 - *:p [start] [end]*: Prints buffer lines. With no range, prints up to the first 50 lines.
 - *:append <text>* / *:insert <text>*: Adds a line after the cursor / before the cursor.

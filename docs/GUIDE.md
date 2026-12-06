@@ -59,6 +59,8 @@ a2 path/to/your/file.c 123
 
 Help inside the editor: `:help`, `:guide`, `:ksc`, `:about`.
 
+For command-line editing without the ncurses interface, see the [Headless Mode guide](../man/headless_help.txt).
+
 ---
 
 # Reference Guide

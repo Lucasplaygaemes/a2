@@ -1,0 +1,85 @@
+# a2 Headless Mode
+
+Headless mode runs a2's editor and buffer logic without starting the ncurses
+interface. It is intended for command-line editing, scripted edits, and
+terminal-based interaction where the full-screen editor is not wanted.
+
+## Starting Headless Mode
+
+```sh
+a2 --headless [FILE] [LINE]
+a2 --eval '<command>' [--eval '<command>' ...] [FILE]
+a2 --dump [FILE]
+```
+
+`-H` is an alias for `--headless`; `-c` is an alias for `--eval`. Supplying
+`--eval` or `--dump` enables headless mode automatically. A file is loaded
+before commands run, and the optional line selects the initial cursor line.
+Commands passed with `--eval` may include the leading `:` or omit it.
+
+Headless startup does not initialize ncurses and skips the normal startup
+loading of global user configuration, keybindings, themes, plugins, project
+sessions, macros, and the file's LSP connection. It still creates an editor
+buffer, loads the requested file, and runs editor commands against that buffer.
+
+## Three Ways to Run
+
+### Interactive REPL
+
+Run `a2 --headless [FILE]` without `--eval` or `--dump` to enter the `a2>`
+prompt. Commands are entered one per line. On a terminal, the prompt supports
+basic line editing and command history; when input is piped or redirected, it
+reads one command per input line. End input (Ctrl+D on a terminal) to leave.
+
+REPL-only commands:
+
+- `:help` — show headless commands.
+- `:dump` — print the complete buffer without line numbers.
+- `:info` — show the filename, line count, modified state, and cursor position.
+- `:p [START] [END]` — print numbered lines; without a range, prints at most
+  the first 50 lines.
+- `:q` or `:q!` — leave the REPL.
+
+### Run Commands and Exit
+
+Use `-c` / `--eval` one or more times to execute commands in order and exit
+without opening the REPL:
+
+```sh
+a2 --eval ':append a new line' --eval ':w' file.txt
+a2 -c 'replace 1 updated text' -c 'w' file.txt
+```
+
+These options accept the same editor command syntax as command mode. In
+addition, headless mode handles line-editing commands directly:
+
+- `:append <text>` — add a line after the cursor, or at the end of the buffer.
+- `:insert <text>` — add a line before the cursor.
+- `:replace <LINE> <text>` — replace a line's contents.
+- `:d [LINE]` — delete the specified line, or the cursor line if omitted.
+- `:clear` — clear the buffer.
+- `:undo` / `:u` and `:redo` — undo or redo an edit.
+- `:p [START] [END]` — print numbered buffer lines.
+
+Commands such as `:w [FILE]` save the buffer. The regular editor command
+dispatcher handles other commands; commands that need an on-screen interface
+cannot provide their usual interactive UI in headless mode.
+
+### Dump and Exit
+
+`--dump` prints the complete buffer to standard output without line numbers,
+then exits. It can be used by itself to print a file or after one or more
+`--eval` commands to print the edited result:
+
+```sh
+a2 --dump file.txt
+a2 --eval ':replace 1 updated text' --dump file.txt
+```
+
+The command output produced during evaluation is printed before the final
+buffer dump.
+
+## See Also
+
+- [Commands manual](commands_help.txt) for the full command reference.
+- [Main help](a2_help.txt) for a quick index to the installed help files.

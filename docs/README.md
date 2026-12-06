@@ -27,6 +27,8 @@ Development is currently focused on stabilization, buffer data structures, and e
 
 Comprehensive command and keybinding reference can be found at: [Guide.md](./GUIDE.md).
 
+For command-line editing without the ncurses interface, see the [Headless Mode guide](../man/headless_help.txt).
+
 For plugin API, lifecycle, build, and memory-check guidance, check out: [Plugins/README.md](../plugins/README.md).
 
 ## Hard limits

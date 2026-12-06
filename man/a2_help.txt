@@ -7,6 +7,7 @@ It brings together modal editing, LSP capabilities, and terminal integration in 
 
 - Starter guide: [*Guide*](guide.txt)   (`:guide` or `:guia`)
 - Commands (`:` mode): [*Commands*](commands_help.txt)
+- Command-line editing: [*Headless mode*](headless_help.txt)
 - Keyboard shortcuts: [*Shortcuts*](shortcuts_help.txt)
 - Credits and license: `:about`
 
@@ -23,6 +24,7 @@ It brings together modal editing, LSP capabilities, and terminal integration in 
 - Git gutter and safe external command execution (`process_exec`).
 - Macros (`q`, `@`), local history (`:history`), and project sessions (`:save-project`).
 - Headless mode for command-line editing and scripting (`--headless`, `--eval`, `--dump`).
+  See [headless mode](headless_help.txt) for usage and behavior.
 
 ## Architecture & Key Notes
 
