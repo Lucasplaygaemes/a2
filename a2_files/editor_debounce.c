@@ -164,7 +164,7 @@ static void check_image_hover_debounce(EditorState *active_state) {
     }
 }
 
-static void process_active_editor_debouncers(void) {
+void process_active_editor_debouncers(void) {
     if (workspace_manager.num_workspaces <= 0 || ACTIVE_WS->num_windows <= 0) {
         return;
     }
