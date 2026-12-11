@@ -1,4 +1,5 @@
 #include "defs.h"
+#include "app_init.h"
 #include "event_loop.h"
 #include "editor_debounce.h"
 #include "input_dispatch.h"
@@ -38,53 +39,6 @@
 #include "project.h"
 #include "local_history.h"
 
-void create_new_empty_workspace();
-void load_global_config();
-
-const int ansi_to_ncurses_map[16] = {
-    COLOR_BLACK, COLOR_RED, COLOR_GREEN, COLOR_YELLOW,
-    COLOR_BLUE, COLOR_MAGENTA, COLOR_CYAN, COLOR_WHITE,
-    COLOR_BLACK,   // Bright Black (usually gray)
-    COLOR_RED,     // Bright Red
-    COLOR_GREEN,   // Bright Green
-    COLOR_YELLOW,  // Bright Yellow
-    COLOR_BLUE,    // Bright Blue
-    COLOR_MAGENTA, // Bright Magenta
-    COLOR_CYAN,    // Bright Cyan
-    COLOR_WHITE    // Bright White
-};
-
-void inicializar_ncurses() {
-    initscr(); cbreak(); noecho(); keypad(stdscr, TRUE);
-    mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, NULL);
-    mouseinterval(0);
-    set_escdelay(25);
-    start_color();
-    
-    // Tells ncurses to map the terminal's default colors to COLOR_WHITE and COLOR_BLACK
-    assume_default_colors(COLOR_WHITE, COLOR_BLACK);
-
-    // Editor color pairs (will now use COLOR_BLACK as a "transparent" background)
-    init_pair(1, COLOR_BLACK, COLOR_BLUE);
-    init_pair(2, COLOR_YELLOW, COLOR_BLACK);
-    init_pair(3, COLOR_YELLOW, COLOR_BLACK);
-    init_pair(4, COLOR_GREEN, COLOR_BLACK);
-    init_pair(5, COLOR_BLUE, COLOR_BLACK);
-    init_pair(6, COLOR_CYAN, COLOR_BLACK);
-    init_pair(7, COLOR_MAGENTA, COLOR_BLACK);
-    init_pair(8, COLOR_WHITE, COLOR_BLACK); // Default pair: white text, transparent background
-    init_pair(9, COLOR_BLACK, COLOR_MAGENTA);
-    init_pair(10, COLOR_GREEN, COLOR_BLACK);
-    init_pair(11, COLOR_RED, COLOR_BLACK);
-    init_pair(12, COLOR_BLACK, COLOR_YELLOW);
-
-    // Color pairs for the terminal (will also use the "transparent" background)
-    for (int i = 0; i < 16; i++) {
-        init_pair(16 + i, ansi_to_ncurses_map[i], COLOR_BLACK);
-    }
-    
-    bkgd(COLOR_PAIR(8));
-}
 
 bool g_safe_mode = false;
 
@@ -148,29 +102,6 @@ int main(int argc, char *argv[]) {
     signal(SIGABRT, emergency_crash_handler);
     signal(SIGPIPE, SIG_IGN); // Ignore SIGPIPE to avoid crashing when LSP server is missing/dies
 
-    char exe_path_buf[PATH_MAX];
-    ssize_t len = readlink("/proc/self/exe", exe_path_buf, sizeof(exe_path_buf) - 1);
-    if (len != -1) {
-        exe_path_buf[len] = '\0';
-        char* dir = dirname(exe_path_buf);
-        if (dir) {
-            strncpy(executable_dir, dir, PATH_MAX - 1);
-            executable_dir[PATH_MAX - 1] = '\0';
-        }
-    } else {
-        if (realpath(argv[0], exe_path_buf)) {
-            char* dir = dirname(exe_path_buf);
-            if (dir) {
-                strncpy(executable_dir, dir, PATH_MAX - 1);
-                executable_dir[PATH_MAX - 1] = '\0';
-            }
-        }
-    }
-
-    start_work_timer();
-    setlocale(LC_ALL, "");
-    a2_log_init();
-    
     #define MAX_HEADLESS_CMDS 64
     char *headless_cmds[MAX_HEADLESS_CMDS];
     int headless_cmd_count = 0;
@@ -206,94 +137,12 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (g_headless_mode) {
-        A2_LOG(LOG_INFO, TAG_CORE, "--- A2 Editor Started (HEADLESS MODE) ---");
-    } else if (g_safe_mode) {
-        A2_LOG(LOG_INFO, TAG_CORE, "--- A2 Editor Started (SAFE MODE) ---");
-    } else {
-        A2_LOG(LOG_INFO, TAG_CORE, "--- A2 Editor Started ---");
-    }
-    
-    if (!g_headless_mode) {
-        inicializar_ncurses();
-    }
-    
-    if (!g_safe_mode && !g_headless_mode) {
-        load_global_config();
-        load_custom_tasks();
-    }
-    
-    reset_bindings_to_default();
-    if (!g_headless_mode) {
-        load_keybindings();
-    }
-    
-    if (!g_safe_mode && !g_headless_mode) {
-        char *default_theme_name = load_default_theme_name();
-        bool theme_loaded = false;
-        if (default_theme_name) {
-            if (load_theme(default_theme_name)) {
-                theme_loaded = true;
-            }
-            free(default_theme_name);
-        }
-        
-        if (!theme_loaded) {
-            load_theme("dark.theme");
-        }
-        apply_theme();
-    }
-    pthread_mutex_init(&global_grep_state.mutex, NULL);
-    initialize_workspaces();
-
-    if (!g_safe_mode && !g_headless_mode && workspace_manager.num_workspaces > 0 && ACTIVE_WS->num_windows > 0) {
-        plugin_engine_init(ACTIVE_WS->windows[0]->state);
-    }
-
-    if (!g_headless_mode) {
-        project_startup_check();
-    }
-
-    if (workspace_manager.num_workspaces > 0 && ACTIVE_WS->num_windows > 0 && ACTIVE_WS->windows[0]->state) {
-        if (g_safe_mode) {
-            editor_set_status_msg(ACTIVE_WS->windows[0]->state, "[SAFE MODE] Welcome to a2!");
-        } else {
-            editor_set_status_msg(ACTIVE_WS->windows[0]->state, "Welcome to a2!");
-        }
-    }
-
-    // Automatically load macros on startup
-    if (!g_safe_mode && !g_headless_mode) {
-        load_macros(ACTIVE_WS->windows[0]->state);
-    }
-
-    EditorState *initial_state = ACTIVE_WS->windows[0]->state;
-    char cwd[PATH_MAX];
-    if (getcwd(cwd, sizeof(cwd)) != NULL) {
-        update_directory_access(initial_state, cwd);
-    }
-
-    if (target_filename) {
-        load_file(initial_state, target_filename);
-
-        if (!g_safe_mode && !g_headless_mode) {
-            napms(100);
-            lsp_initialize(initial_state);
-            napms(500);
-        }
-
-        if (target_line > 0) {
-            initial_state->cursor.line = target_line - 1;
-            if (initial_state->cursor.line >= initial_state->buffer.num_lines) {
-                initial_state->cursor.line = initial_state->buffer.num_lines - 1;
-            }
-            if (initial_state->cursor.line < 0) {
-                initial_state->cursor.line = 0;
-            }
-            initial_state->cursor.ideal_col = 0;
-            initial_state->view.top_line = initial_state->cursor.line;
-        }
-    }
+    AppInitOptions init_options = {
+        .program_path = argv[0],
+        .target_filename = target_filename,
+        .target_line = target_line,
+    };
+    EditorState *initial_state = app_initialize(&init_options);
 
     if (g_headless_mode) {
         int ret = headless_run(initial_state, headless_cmd_count, headless_cmds, dump_mode);
