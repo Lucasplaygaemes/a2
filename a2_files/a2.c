@@ -1,6 +1,7 @@
 #include "defs.h"
 #include "app_init.h"
 #include "event_loop.h"
+#include "lifecycle.h"
 #include "editor_debounce.h"
 #include "input_dispatch.h"
 #include "screen_ui.h"
@@ -42,37 +43,6 @@
 
 bool g_safe_mode = false;
 
-void emergency_crash_handler(int sig) {
-    if (!g_headless_mode) {
-        endwin();
-    }
-    fprintf(stderr, "\n[CRITICAL ERROR] a2 crashed (Signal %d). Entering emergency recovery...\n", sig);
-    if (workspace_manager.num_workspaces > 0) {
-        for (int i = 0; i < workspace_manager.num_workspaces; i++) {
-            Workspace *ws = workspace_manager.workspaces[i];
-            for (int j = 0; j < ws->num_windows; j++) {
-                EditorWindow *jw = ws->windows[j];
-                if (jw->type == WINDOW_TYPE_EDITOR && jw->state && jw->state->buffer.is_dirty) {
-                    char backup_name[PATH_MAX];
-                    snprintf(backup_name, PATH_MAX, "%s.crash_backup", jw->state->buffer.filename);
-                    FILE *f = fopen(backup_name, "w");
-                    if (f) {
-                        for (int k = 0; k < jw->state->buffer.num_lines; k++) {
-                            if (jw->state->buffer.lines[k]) {
-                                fprintf(f, "%s\n", jw->state->buffer.lines[k]);
-                            }
-                        }
-                        fclose(f);
-                        fprintf(stderr, "-> Saved backup of %s in %s\n", jw->state->buffer.filename, backup_name);
-                    }
-                }
-            }
-        }
-    }
-    fprintf(stderr, "Recovery completed. Editor terminated to prevent data loss.\n");
-    exit(1);
-}
-
 static void print_usage(const char *prog_name) {
     printf("a2 - Modal Terminal Text Editor\n");
     printf("Usage: %s [OPTIONS] [FILE] [LINE]\n\n", prog_name);
@@ -97,10 +67,7 @@ static void print_version(void) {
 }
 
 int main(int argc, char *argv[]) {
-    signal(SIGSEGV, emergency_crash_handler);
-    signal(SIGILL, emergency_crash_handler);
-    signal(SIGABRT, emergency_crash_handler);
-    signal(SIGPIPE, SIG_IGN); // Ignore SIGPIPE to avoid crashing when LSP server is missing/dies
+    lifecycle_install_signal_handlers();
 
     #define MAX_HEADLESS_CMDS 64
     char *headless_cmds[MAX_HEADLESS_CMDS];
@@ -146,28 +113,10 @@ int main(int argc, char *argv[]) {
 
     if (g_headless_mode) {
         int ret = headless_run(initial_state, headless_cmd_count, headless_cmds, dump_mode);
-        stop_and_log_work();
-        for (int i = 0; i < workspace_manager.num_workspaces; i++) {
-            free_workspace(workspace_manager.workspaces[i]);
-        }
-        free(workspace_manager.workspaces);
-        pthread_mutex_destroy(&global_grep_state.mutex);
-        return ret;
+        return lifecycle_shutdown(ret, true);
     }
 
     run_editor_event_loop();
 
-    stop_and_log_work();
-    
-    for (int i = 0; i < workspace_manager.num_workspaces; i++) {
-        free_workspace(workspace_manager.workspaces[i]);
-    }
-    free(workspace_manager.workspaces);
-        
-    plugin_engine_cleanup();
-    pthread_mutex_destroy(&global_grep_state.mutex);
-    printf("\033_Ga=d,d=a;\033\\"); // Clear all Kitty images
-    fflush(stdout);
-    endwin(); 
-    return 0;
+    return lifecycle_shutdown(0, false);
 }
