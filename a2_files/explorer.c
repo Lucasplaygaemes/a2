@@ -1,9 +1,12 @@
 #define _GNU_SOURCE
-#include "window_managment.h"
+#include "window_management.h"
 #include "explorer.h"
 #include "fileio.h"
 #include "themes.h"
 #include "screen_ui.h"
+#include "process_exec.h"
+#include "cache.h"
+
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -15,9 +18,10 @@
 #include <libgen.h>  // For basename in status message
 #include <ncurses.h>
 #include <errno.h>
+#include <limits.h>
 
 // Forward declare for use in explorer
-void run_and_display_command(const char* command, const char* title);
+void run_and_display_command(char *const argv[], const char* title);
 
 
 // Returns an icon based on filename and type (dir/file), respecting the configured mode
@@ -110,47 +114,72 @@ void update_git_statuses(ExplorerState *state) {
         return;
     }
     
-    char command[PATH_MAX + 50];
-    snprintf(command, sizeof(command), "git -C \"%s\" status --porcelain -z", state->current_path);
-    
-    FILE *fp = popen(command, "r");
+    char *status_path = get_cache_filename("explorer_git_status.XXXXXX");
+    if (!status_path) return;
+    int fd = mkstemp(status_path);
+    if (fd < 0) {
+        free(status_path);
+        return;
+    }
+    close(fd);
+    char *const argv[] = {
+        "git", "-C", state->current_path, "status", "--porcelain=v1", "-z", NULL
+    };
+    if (run_argv_to_file(argv, status_path, false) != 0) {
+        remove(status_path);
+        free(status_path);
+        return;
+    }
+    FILE *fp = fopen(status_path, "r");
+    remove(status_path);
+    free(status_path);
     if (!fp) return;
-    
-    char status[3];
-    int ch;
-    
-    while((ch = fgetc(fp)) != EOF) {
-        status[0] = (char)ch;
-        status[1] = (char)fgetc(fp);
-        status[2] = '\0';
-        fgetc(fp);
-        
-        
+
+    int first_status;
+    while ((first_status = fgetc(fp)) != EOF) {
+        int second_status = fgetc(fp);
+        int separator = fgetc(fp);
+        if (second_status == EOF || separator != ' ') break;
+        char status[2] = {(char)first_status, (char)second_status};
+
         char path_buffer[PATH_MAX];
-        int i = 0;
-        while ((ch = fgetc(fp)) != EOF && ch != '\0' && i < PATH_MAX - 1) {
-            path_buffer[i++] = (char)ch;
+        size_t path_len = 0;
+        bool path_fits = true;
+        int ch;
+        while ((ch = fgetc(fp)) != EOF && ch != '\0') {
+            if (path_len + 1 < sizeof(path_buffer)) {
+                path_buffer[path_len++] = (char)ch;
+            } else {
+                path_fits = false;
+            }
         }
-        path_buffer[i] = '\0';
-        
+        if (ch == EOF) break;
+        if (!path_fits) {
+            if (status[0] == 'R' || status[0] == 'C' ||
+                status[1] == 'R' || status[1] == 'C') {
+                while ((ch = fgetc(fp)) != EOF && ch != '\0') {}
+            }
+            continue;
+        }
+        path_buffer[path_len] = '\0';
         char *filename = basename(path_buffer);
-        
+
         for (int k = 0; k < state->num_entries; k++) {
             if (strcmp(state->entries[k], filename) == 0) {
-                // visual priority
-                // ?
-                // M or A firts colunm (staged)
-                // M second colunm staged
-                
                 if (status[0] == '?' && status[1] == '?') state->git_status[k] = '?';
-                else if (status[0] !=  ' ' && status[0] != '?') state->git_status[k] = '+';
+                else if (status[0] != ' ' && status[0] != '?') state->git_status[k] = '+';
                 else if (status[1] != ' ') state->git_status[k] = '*';
-                
                 break;
             }
         }
+
+        if (status[0] == 'R' || status[0] == 'C' ||
+            status[1] == 'R' || status[1] == 'C') {
+            while ((ch = fgetc(fp)) != EOF && ch != '\0') {}
+            if (ch == EOF) break;
+        }
     }
-    pclose(fp);    
+    fclose(fp);
 }
 
 // Variável global temporária para ser usada pelo qsort
@@ -266,7 +295,8 @@ void explorer_reload_entries(ExplorerState *state) {
         }
 
         char full_path[PATH_MAX];
-        snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, dir->d_name);
+        int sn270 = snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, dir->d_name);
+        if (sn270 <= 0 || sn270 >= (int)sizeof(full_path)) { state->num_entries++; continue; }
         struct stat st;
         state->is_dir[state->num_entries] = (stat(full_path, &st) == 0 && S_ISDIR(st.st_mode));
         state->num_entries++;
@@ -455,7 +485,7 @@ void explorer_redraw(EditorWindow *jw) {
         
         if (state->show_preview && jw->width > 40 && state->num_entries > 0) {
             char full_path[PATH_MAX];
-            snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, state->entries[state->selection]);
+            a2_path_join(full_path, sizeof(full_path), state->current_path, state->entries[state->selection]);
             
             draw_file_preview(jw->win, full_path, 1, list_width + 1, jw->height - 2, jw->width - list_width - 2);
         }
@@ -477,7 +507,7 @@ void explorer_redraw(EditorWindow *jw) {
         msg_to_show = state->status_msg;
     } else if (state->clipboard_operation != OP_NONE) {
         static char clipboard_msg[PATH_MAX + 20];
-        char *op_str =  (state->clipboard_operation = OP_COPY) ? "COPIED" : "CUT";
+        (void)clipboard_msg;
         
         // char *filename = basename(state->source_path);
         // snprintf(clipboard_msg, sizeof(clipboard_msg), "[%s : %s]", op_str, filename);
@@ -508,7 +538,7 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
     char selected_path[PATH_MAX];
 
     if (state->num_entries > 0 && state->selection < state->num_entries) {
-        snprintf(selected_path, sizeof(selected_path), "%s/%s", state->current_path, state->entries[state->selection]);
+        a2_path_join(selected_path, sizeof(selected_path), state->current_path, state->entries[state->selection]);
     }
 
     // Handle Alt key sequences for global shortcuts
@@ -590,17 +620,13 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
             break;
         case 'a':     // git add
             if (state->num_entries > 0) {
-                char cmd[PATH_MAX + 20];
-                snprintf(cmd, sizeof(cmd), "git add \"%s\"", selected_path);
-                system(cmd);
+                run_cmd("git", "add", selected_path, NULL);
                 explorer_reload_entries(state);
             }
             break;
-        case 'u':     // git unstange
+        case 'u':     // git unstage
             if (state->num_entries > 0) {
-                char cmd[PATH_MAX + 20];
-                snprintf(cmd, sizeof(cmd), "git restore --staged \"%s\"", selected_path);
-                system(cmd);
+                run_cmd("git", "restore", "--staged", selected_path, NULL);
                 explorer_reload_entries(state);
             }
             break;
@@ -624,18 +650,19 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                 }
                 
                 if (file1 && file2) {
-                    char cmd[PATH_MAX * 2 + 50];
-                    // --no-index allows to diff files whom git isn't tracking
-                    snprintf(cmd, sizeof(cmd), "git diff --no-index -- \"%s/%s\" \"%s/%s\"", state->current_path, file1, state->current_path, file2);
-                    run_and_display_command(cmd, "Diff selected files");
+                    char file1_path[PATH_MAX], file2_path[PATH_MAX];
+                    a2_path_join(file1_path, sizeof(file1_path), state->current_path, file1);
+                    a2_path_join(file2_path, sizeof(file2_path), state->current_path, file2);
+                    // --no-index allows diffing files not tracked by git.
+                    char *const argv[] = {"git", "diff", "--no-index", "--", file1_path, file2_path, NULL};
+                    run_and_display_command(argv, "Diff selected files");
                 }
             }
             
             else if (state->num_entries > 0 && !state->is_dir[state->selection]) {
-                    char cmd[PATH_MAX + 50];
                     // "git diff HEAD -- file"  mostra what have changed in the last commit
-                    snprintf(cmd, sizeof(cmd), "git diff HEAD -- \"%s\"", selected_path);
-                    run_and_display_command(cmd, "File Diff");                   
+                    char *const argv[] = {"git", "diff", "HEAD", "--", selected_path, NULL};
+                    run_and_display_command(argv, "File Diff");
             }
             break;
         case 'C':     // commit
@@ -659,23 +686,24 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                         create_generic_terminal_window(cmd);
                         
                     } else {
-                        char cmd[PATH_MAX + 512]; // incrising buffer
-                        snprintf(cmd, sizeof(cmd), "git commit -m \"%s\"", msg);
-                        run_and_display_command(cmd, "Git Commit Result");
+                        char *const argv[] = {"git", "commit", "-m", msg, NULL};
+                        run_and_display_command(argv, "Git Commit Result");
                     }
                     explorer_reload_entries(state);
                 }
                 // cenary 1: normal message
                 else {
-                    char cmd[PATH_MAX + 256];
-                    snprintf(cmd, sizeof(cmd), "git commit -m \"%s\"", msg);
-                    run_and_display_command(cmd , "Git Commit Result");
+                    char *const argv[] = {"git", "commit", "-m", msg, NULL};
+                    run_and_display_command(argv, "Git Commit Result");
                     explorer_reload_entries(state);
                 }
             }
             break;
         case 'p':
-            run_and_display_command("git push", "Git Push Result");
+            {
+                char *const argv[] = {"git", "push", NULL};
+                run_and_display_command(argv, "Git Push Result");
+            }
             break;
         case 'P':
             state->show_preview = !state->show_preview;
@@ -694,14 +722,14 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                for (int i = 0; i < state->num_entries; i++) {
                    if (state->is_selected[i]) {
                        char full_path[PATH_MAX];
-                       snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, state->entries[i]);
+                       a2_path_join(full_path, sizeof(full_path), state->current_path, state->entries[i]);
                        state->clipboard_paths[state->num_clipboard_items++] = strdup(full_path);
                    }
                }
            } else if (state->num_entries > 0) {
                state->clipboard_paths = malloc(sizeof(char*) * 1);
                char full_path[PATH_MAX];
-               snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, state->entries[state->selection]);
+               a2_path_join(full_path, sizeof(full_path), state->current_path, state->entries[state->selection]);
                state->clipboard_paths[0] = strdup(full_path);
                state->num_clipboard_items = 1;
            }
@@ -746,7 +774,7 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                    for (int i = 0; i < state->num_entries; i++) {
                        if (state->is_selected[i]) {
                            char full_path[PATH_MAX];
-                           snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, state->entries[i]);
+                           a2_path_join(full_path, sizeof(full_path), state->current_path, state->entries[i]);
                            state->clipboard_paths[state->num_clipboard_items++] = strdup(full_path);
                        }
                    }
@@ -754,7 +782,7 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                    // copy only the current item
                    state->clipboard_paths = malloc(sizeof(char*) * 1);
                    char full_path[PATH_MAX];
-                   snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, state->entries[state->selection]);
+                   a2_path_join(full_path, sizeof(full_path), state->current_path, state->entries[state->selection]);
                    state->clipboard_paths[0] = strdup(full_path);
                    state->num_clipboard_items = 1;
            }
@@ -770,14 +798,14 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
            
          case 'v': // batch paste
              if (state->clipboard_operation != OP_NONE && state->num_clipboard_items > 0) {
-                 char *op_cmd = (state->clipboard_operation == OP_COPY) ? "cp -r" : "mv";
                  
                  // iterate over all items in clipboard
                  for (int i = 0 ; i < state->num_clipboard_items; i++) {
-                     char command[PATH_MAX * 2 + 20];
-                     // the "" are important for the files with spaces with name
-                     snprintf(command, sizeof(command), "%s \"%s\" \"%s/\"", op_cmd, state->clipboard_paths[i], state->current_path);
-                     system(command);
+                     if (state->clipboard_operation == OP_COPY) {
+                         run_cmd("cp", "-r", state->clipboard_paths[i], state->current_path, NULL);
+                     } else {
+                         run_cmd("mv", state->clipboard_paths[i], state->current_path, NULL);
+                     }
                  }
                  
                  snprintf(state->status_msg, sizeof(state->status_msg), "Pasted %d items.", state->num_clipboard_items);
@@ -805,10 +833,8 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                         for (int i = 0; i < state->num_entries; i++) {
                             if (state->is_selected[i]) {
                                 char full_path[PATH_MAX];
-                                snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, state->entries[i]);
-                                char command[PATH_MAX + 20];
-                                snprintf(command, sizeof(command), "rm -rf \"%s\"", full_path);
-                                system(command);
+                                a2_path_join(full_path, sizeof(full_path), state->current_path, state->entries[i]);
+                                run_cmd("rm", "-rf", full_path, NULL);
                             }
                         }
                         // clean selection
@@ -816,10 +842,8 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                         state->num_selected = 0;
                     } else {
                         char full_path[PATH_MAX];
-                        snprintf(full_path, sizeof(full_path), "%s/%s", state->current_path, state->entries[state->selection]);
-                        char command[PATH_MAX + 20];
-                        snprintf(command, sizeof(command), "rm -rf \"%s\"", full_path);
-                        system(command);
+                        a2_path_join(full_path, sizeof(full_path), state->current_path, state->entries[state->selection]);
+                        run_cmd("rm", "-rf", full_path, NULL);
                 }
                 explorer_reload_entries(state);
             }
@@ -833,10 +857,10 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                 char new_name[256];
                 if (ui_ask_input("Rename to", new_name, 256)) {
                     char new_path[PATH_MAX];
-                    snprintf(new_path, sizeof(new_path), "%s/%s", state->current_path, new_name);
+                    a2_path_join(new_path, sizeof(new_path), state->current_path, new_name);
                     
                     if (rename(selected_path, new_path) == 0) {
-                        snprintf(state->status_msg, sizeof(state->status_msg), "Renamed to %s", new_name);
+                        snprintf(state->status_msg, sizeof(state->status_msg), "Renamed to %.*s", (int)(sizeof(state->status_msg) - 15), new_name);
                         explorer_reload_entries(state);
                     } else {
                         snprintf(state->status_msg, sizeof(state->status_msg), "Error renaming: %s", strerror(errno));
@@ -850,11 +874,11 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                 char file_name[256];
                 if (ui_ask_input("New file name", file_name, 256)) {
                     char new_file_path[PATH_MAX];
-                    snprintf(new_file_path, sizeof(new_file_path), "%s/%s", state->current_path, file_name);
+                    a2_path_join(new_file_path, sizeof(new_file_path), state->current_path, file_name);
                     FILE *f = fopen(new_file_path, "w");
                     if (f) {
                         fclose(f);
-                        snprintf(state->status_msg, sizeof(state->status_msg), "File '%s' created.", file_name);
+                        snprintf(state->status_msg, sizeof(state->status_msg), "File '%.*s' created.", (int)(sizeof(state->status_msg) - 20), file_name);
                         explorer_reload_entries(state);
                     } else {
                         snprintf(state->status_msg, sizeof(state->status_msg), "Error creating the file: %s", strerror(errno));
@@ -868,9 +892,9 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                 char dir_name[256];
                 if (ui_ask_input("New directory name", dir_name, 256)) {
                     char new_dir_path[PATH_MAX];
-                    snprintf(new_dir_path, sizeof(new_dir_path), "%s/%s", state->current_path, dir_name);
+                    a2_path_join(new_dir_path, sizeof(new_dir_path), state->current_path, dir_name);
                     if (mkdir(new_dir_path, 0755) == 0) {
-                        snprintf(state->status_msg, sizeof(state->status_msg), "Directory '%s' created.", dir_name);
+                        snprintf(state->status_msg, sizeof(state->status_msg), "Directory '%.*s' created.", (int)(sizeof(state->status_msg) - 25), dir_name);
                         explorer_reload_entries(state);
                     } else {
                         snprintf(state->status_msg, sizeof(state->status_msg), "Error creating the directory: %s", strerror(errno));
@@ -880,9 +904,8 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
             break;
         case 'b': // git blame
             if (state->num_entries > 0 && !state->is_dir[state->selection]) {
-                char cmd[PATH_MAX + 50];
-                snprintf(cmd, sizeof(cmd), "git blame \"%s\"", selected_path);
-                run_and_display_command(cmd, "Git Blame");
+                char *const argv[] = {"git", "blame", "--", selected_path, NULL};
+                run_and_display_command(argv, "Git Blame");
             }
             break;
         case 'X': // execute
@@ -911,7 +934,14 @@ void explorer_process_input(EditorWindow *jw, wint_t ch, bool *should_exit) {
                         *(last_slash + 1) = '\0';
                     }
                 } else {
-                    realpath(selected_path, state->current_path);
+                    char resolved_path[PATH_MAX];
+                    if (realpath(selected_path, resolved_path)) {
+                        a2_strlcpy(state->current_path, resolved_path, sizeof(state->current_path));
+                    } else {
+                        snprintf(state->status_msg, sizeof(state->status_msg),
+                                 "Cannot resolve directory: %s", strerror(errno));
+                        break;
+                    }
                 }
                 explorer_reload_entries(state);
             } else {

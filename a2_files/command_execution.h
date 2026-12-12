@@ -7,7 +7,7 @@
 void process_command(EditorState *state, bool *should_exit);
 void execute_shell_command(EditorState *state);
 void compile_file(EditorState *state, char* args);
-void run_and_display_command(const char* command, const char* title);
+void run_and_display_command(char *const argv[], const char* title);
 void diff_command(EditorState *state, const char *args);
 void add_to_command_history(EditorState *state, const char* command);
 
